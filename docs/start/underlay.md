@@ -156,7 +156,6 @@ spec:
 例如，即便已经将 IP 地址迁移到配置了 VLAN 100 标签的 OVS 内部端口，`eth1.100` 仍会截获 `eth1` 收到的 VLAN 100 流量。
 移除子接口上的 IP 地址不能解决这一冲突；将子接口设为 DOWN 还可能导致匹配的报文被丢弃，而不是进入 OVS。
 
-如果 Kube-OVN 不需要在该父接口上使用这个 VLAN ID，宿主机 VLAN 子接口无需任何保留选项。
 如果 OVS 需要通过父接口接收这个 VLAN 的流量，应先迁移宿主机网络配置，再移除冲突的 Linux VLAN 子接口，或改用其他接口。
 也可以使用独立的 ProviderNetwork，将 VLAN 子接口本身接入 OVS，例如配置 `defaultInterface: eth1.100`，并使用 `Vlan.spec.id: 0` 避免重复添加相同的 VLAN 标签。
 `autoCreateVlanSubinterfaces` 功能支持后一种拓扑：自动创建配置中指定的 VLAN 子接口，并将子接口本身接入 OVS。
