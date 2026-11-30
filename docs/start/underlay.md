@@ -149,6 +149,22 @@ spec:
 
 系统会自动创建 `<interface>.<vlanid>` 格式的 VLAN 子接口，无需手动配置。适用于多 VLAN 环境和大规模部署，可以显著简化网络管理。删除 ProviderNetwork 时会自动清理相关接口。
 
+### Existing VLAN Sub-interfaces on a Provider NIC
+
+When a physical parent interface is attached to OVS, an existing Linux VLAN sub-interface on that parent can still intercept incoming traffic for its VLAN ID.
+For a single nonzero VLAN tag in the normal Linux kernel receive path, VLAN lookup runs before the parent interface's OVS receive handler.
+For example, `eth1.100` intercepts VLAN 100 traffic received on `eth1`, even if its IP addresses have been moved to an OVS internal port tagged with VLAN 100.
+Removing the IP addresses does not resolve this conflict; bringing the VLAN sub-interface down can cause matching packets to be dropped instead of reaching OVS.
+
+If the VLAN ID is not used by Kube-OVN on that parent, the host VLAN sub-interface does not require a preservation option.
+If OVS needs to receive that VLAN on the parent, remove the conflicting Linux VLAN sub-interface after migrating any host network configuration, or use a separate interface.
+Alternatively, bridge the VLAN sub-interface itself through a separate ProviderNetwork, such as `defaultInterface: eth1.100`, and use `Vlan.spec.id: 0` to avoid adding the same tag twice.
+The independent `autoCreateVlanSubinterfaces` option supports this last topology by creating the configured VLAN sub-interface and bridging that interface itself.
+
+When upgrading to a build containing [the VLAN preservation removal](https://github.com/kubeovn/kube-ovn/pull/8174), `preserveVlanInterfaces` and `vlanInterfaces` are no longer supported.
+Before upgrading, restore any host IP addresses and routes moved by the old preservation feature to the intended host interfaces or a separately managed replacement, then retire its old OVS internal ports and verify host connectivity.
+The removal does not automatically migrate existing preservation state.
+
 ### 创建 VLAN
 
 Vlan 提供了将 Vlan Tag 和 ProviderNetwork 进行绑定的能力。
