@@ -165,7 +165,6 @@ For a single nonzero VLAN tag in the normal Linux kernel receive path, VLAN look
 For example, `eth1.100` intercepts VLAN 100 traffic received on `eth1`, even if its IP addresses have been moved to an OVS internal port tagged with VLAN 100.
 Removing the IP addresses does not resolve this conflict; bringing the VLAN sub-interface down can cause matching packets to be dropped instead of reaching OVS.
 
-If the VLAN ID is not used by Kube-OVN on that parent, the host VLAN sub-interface does not require a preservation option.
 If OVS needs to receive that VLAN on the parent, remove the conflicting Linux VLAN sub-interface after migrating any host network configuration, or use a separate interface.
 Alternatively, bridge the VLAN sub-interface itself through a separate ProviderNetwork, such as `defaultInterface: eth1.100`, and use `Vlan.spec.id: 0` to avoid adding the same tag twice.
 The independent `autoCreateVlanSubinterfaces` option supports this last topology by creating the configured VLAN sub-interface and bridging that interface itself.
