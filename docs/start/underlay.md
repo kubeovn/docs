@@ -149,25 +149,20 @@ spec:
 
 系统会自动创建 `<interface>.<vlanid>` 格式的 VLAN 子接口，无需手动配置。适用于多 VLAN 环境和大规模部署，可以显著简化网络管理。删除 ProviderNetwork 时会自动清理相关接口。
 
-### 保留已有 VLAN 接口
+### ProviderNetwork 网卡上的已有 VLAN 子接口
 
-当节点上已经有预配置的 VLAN 子接口时，可以通过 `preserveVlanInterfaces` 和 `vlanInterfaces` 来避免 OVS 网桥接管过程中丢失这些接口。
+将物理父接口接入 OVS 后，父接口上已有的 Linux VLAN 子接口仍可能截获对应 VLAN ID 的入站流量。
+在普通 Linux 内核接收路径中，对于单层非零 VLAN 标签，VLAN 子接口查找先于父接口的 OVS 接收处理函数执行。
+例如，即便已经将 IP 地址迁移到配置了 VLAN 100 标签的 OVS 内部端口，`eth1.100` 仍会截获 `eth1` 收到的 VLAN 100 流量。
+移除子接口上的 IP 地址不能解决这一冲突；将子接口设为 DOWN 还可能导致匹配的报文被丢弃，而不是进入 OVS。
 
-- `preserveVlanInterfaces`：启用后，系统会自动检测节点上属于 `defaultInterface` 的 VLAN 子接口（格式 `<interface>.<vlanid>`），并将其保留在 OVS 网桥之外。
-- `vlanInterfaces`：显式指定要保留的 VLAN 接口名称列表（如 `eth0.10`、`bond0.20`）。
+如果 OVS 需要通过父接口接收这个 VLAN 的流量，应先迁移宿主机网络配置，再移除冲突的 Linux VLAN 子接口，或改用其他接口。
+也可以使用独立的 ProviderNetwork，将 VLAN 子接口本身接入 OVS，例如配置 `defaultInterface: eth1.100`，并使用 `Vlan.spec.id: 0` 避免重复添加相同的 VLAN 标签。
+`autoCreateVlanSubinterfaces` 功能支持后一种拓扑：自动创建配置中指定的 VLAN 子接口，并将子接口本身接入 OVS。
 
-```yaml
-apiVersion: kubeovn.io/v1
-kind: ProviderNetwork
-metadata:
-  name: net1
-spec:
-  defaultInterface: eth1
-  preserveVlanInterfaces: true
-  vlanInterfaces:
-  - eth1.100
-  - eth1.200
-```
+升级到包含 [VLAN 保留功能撤回修复](https://github.com/kubeovn/kube-ovn/pull/8166) 的构建后，`preserveVlanInterfaces` 和 `vlanInterfaces` 将不再受支持。
+升级前，应将旧保留功能迁移过的宿主机 IP 地址和路由恢复到预期的宿主机接口或单独管理的替代接口，再停用旧功能创建的 OVS 内部端口，并验证宿主机连通性。
+撤回修复不会自动迁移旧功能留下的网络配置。
 
 ### 创建 VLAN
 
