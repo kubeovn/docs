@@ -299,8 +299,6 @@
 | excludeNodes | []String | 该桥接网络不会绑定的节点名称 |
 | exchangeLinkName | Bool | 是否交换桥接网卡和对应 OVS 网桥名称 |
 | autoCreateVlanSubinterfaces | Bool | 是否自动创建 VLAN 子接口 |
-| preserveVlanInterfaces | Bool | 是否启用自动检测并保留 VLAN 接口 |
-| vlanInterfaces | []String | 要保留的 VLAN 接口名称列表（如 eth0.10, bond0.20） |
 
 ##### CustomInterface
 

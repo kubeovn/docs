@@ -158,25 +158,21 @@ spec:
 
 The system automatically creates VLAN sub-interfaces in `<interface>.<vlanid>` format without manual configuration. Suitable for multi-VLAN environments and large-scale deployments, significantly simplifying network management. Related sub-interfaces are automatically cleaned up when ProviderNetwork is deleted.
 
-### Preserving Existing VLAN Interfaces
+### Existing VLAN Sub-interfaces on a Provider NIC
 
-When nodes already have pre-configured VLAN sub-interfaces, use `preserveVlanInterfaces` and `vlanInterfaces` to prevent those interfaces from being lost during OVS bridge takeover.
+When a physical parent interface is attached to OVS, an existing Linux VLAN sub-interface on that parent can still intercept incoming traffic for its VLAN ID.
+For a single nonzero VLAN tag in the normal Linux kernel receive path, VLAN lookup runs before the parent interface's OVS receive handler.
+For example, `eth1.100` intercepts VLAN 100 traffic received on `eth1`, even if its IP addresses have been moved to an OVS internal port tagged with VLAN 100.
+Removing the IP addresses does not resolve this conflict; bringing the VLAN sub-interface down can cause matching packets to be dropped instead of reaching OVS.
 
-- `preserveVlanInterfaces`: When enabled, the system automatically detects VLAN sub-interfaces of `defaultInterface` (format `<interface>.<vlanid>`) and preserves them outside the OVS bridge.
-- `vlanInterfaces`: Explicit list of VLAN interface names to preserve (e.g., `eth0.10`, `bond0.20`).
+If the VLAN ID is not used by Kube-OVN on that parent, the host VLAN sub-interface does not require a preservation option.
+If OVS needs to receive that VLAN on the parent, remove the conflicting Linux VLAN sub-interface after migrating any host network configuration, or use a separate interface.
+Alternatively, bridge the VLAN sub-interface itself through a separate ProviderNetwork, such as `defaultInterface: eth1.100`, and use `Vlan.spec.id: 0` to avoid adding the same tag twice.
+The independent `autoCreateVlanSubinterfaces` option supports this last topology by creating the configured VLAN sub-interface and bridging that interface itself.
 
-```yaml
-apiVersion: kubeovn.io/v1
-kind: ProviderNetwork
-metadata:
-  name: net1
-spec:
-  defaultInterface: eth1
-  preserveVlanInterfaces: true
-  vlanInterfaces:
-  - eth1.100
-  - eth1.200
-```
+When upgrading to a build containing [the VLAN preservation removal](https://github.com/kubeovn/kube-ovn/pull/8166), `preserveVlanInterfaces` and `vlanInterfaces` are no longer supported.
+Before upgrading, restore any host IP addresses and routes moved by the old preservation feature to the intended host interfaces or a separately managed replacement, then retire its old OVS internal ports and verify host connectivity.
+The removal does not automatically migrate existing preservation state.
 
 ### Create VLAN
 
