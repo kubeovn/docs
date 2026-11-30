@@ -299,8 +299,6 @@ In each CRD definition, the Condition field in Status follows the above format, 
 | excludeNodes | []String | The names of the nodes that will not be bound to this bridge network |
 | exchangeLinkName | Bool | Whether to exchange the bridge NIC and the corresponding OVS bridge name |
 | autoCreateVlanSubinterfaces | Bool | Whether to automatically create VLAN subinterfaces |
-| preserveVlanInterfaces | Bool | Whether to enable automatic detection and preservation of VLAN interfaces |
-| vlanInterfaces | []String | Optional explicit list of VLAN interface names to preserve (e.g., eth0.10, bond0.20) |
 
 ##### CustomInterface
 
