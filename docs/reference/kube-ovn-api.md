@@ -876,7 +876,7 @@
 
 | 属性名称 | 类型 | 描述 |
 | --- | --- | --- |
-| enabled | Bool | 是否启用 BFD 健康检测，同时要求 VPC 的 spec.bfd.enabled 为 true |
+| enabled | Bool | 是否启用 BFD 健康检测。VPC 侧要开启的是 `spec.bfdPort.enabled`，不是 `spec.bfd.enabled` |
 | minRX | Int32 | BFD 最小接收间隔（ms），默认 1000 |
 | minTX | Int32 | BFD 最小发送间隔（ms），默认 1000 |
 | multiplier | Int32 | BFD 检测倍数，默认 3 |
@@ -946,7 +946,7 @@
 | trafficPolicy | String | 可选，流量策略，`Cluster`（默认）或 `Local`，仅默认 VPC 生效 |
 | podAntiAffinity | String | Pod 反亲和模式，`Required`（默认，分散到不同节点）或 `Preferred`（允许共存） |
 | bfd | VpcEgressGatewayBFDConfig | BFD 配置 |
-| policies | []VpcEgressGatewayPolicy | 出向策略列表，至少一项 |
+| policies | []VpcEgressGatewayPolicy | 出向策略列表。与 `selectors` 至少配置一项，可单独使用 |
 | nodeSelector | []VpcEgressGatewayNodeSelector | 可选，工作负载节点选择器 |
 | tolerations | []Toleration | 可选，标准 Kubernetes 容忍配置 |
 | priorityClassName | String | 可选，工作负载 Pod 的 PriorityClass 名称 |
@@ -965,7 +965,7 @@
 
 | 属性名称 | 类型 | 描述 |
 | --- | --- | --- |
-| enabled | Boolean | 是否启用 BFD（同时要求 VPC 的 `.spec.bfd.enabled=true`），默认 false |
+| enabled | Boolean | 是否启用 BFD，默认 false。网关字段是 `spec.bfd.enabled`。VPC 侧要开启 `spec.bfdPort.enabled`；控制器读取的是 VPC `status.bfdPort`，不是 `spec.bfd.enabled` |
 | minRX | Int32 | BFD 最小接收间隔（ms），默认 1000 |
 | minTX | Int32 | BFD 最小发送间隔（ms），默认 1000 |
 | multiplier | Int32 | BFD 检测倍数，默认 3 |
@@ -975,7 +975,7 @@
 | 属性名称 | 类型 | 描述 |
 | --- | --- | --- |
 | snat | Boolean | 是否对匹配出向流量做 SNAT/MASQUERADE，默认 false |
-| ipBlocks | []String | 匹配的 CIDR 列表 |
+| ipBlocks | []String | 进入该 VPC 逻辑路由器的源 CIDR，不是目的地址 |
 | subnets | []String | 匹配的子网名称列表 |
 
 ##### VpcEgressGatewayNodeSelector
