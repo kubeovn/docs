@@ -104,11 +104,11 @@ VPC 网关功能依赖 Multus-CNI 的多网卡功能，安装请参考 [multus-c
 
     自定义 VPC 下的子网不支持默认 VPC 下的分布式网关和集中式网关。
 
-    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关，OVN 网关和 Egress Gateway。其中 VPC NAT 网关为 Kube-OVN 最早支持的出网方式，为每个 VPC NAT 网关创建一个多网卡 Pod，一个网卡接入自定义 VPC 网络，另一个网卡通过 Macvlan 接入底层物理网络，通过 Pod 内的 iptables 实现各类出网和入网操作。该方式目前支持最多的功能，被使用的时间也最长，但也存在单点故障和使用复杂的缺点。
+    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关、OVN 网关和 Egress Gateway。VPC NAT 网关为每个网关创建一个多网卡 Pod。一个网卡接入自定义 VPC，另一个网卡接入附加网络，Pod 内的 iptables 负责出网和入网。附加网络由 NetworkAttachmentDefinition 和对应子网决定。默认是单副本。`replicas` 大于 1 并开启 BFD 后，失效副本上的流量会切到其余副本。该方式支持的功能最多，使用时间也最长，配置也更复杂。
 
     OVN 网关使用了 OVN 内部原生支持的各类 NAT 能力实现出网和入网，可通过硬件加速提升性能，通过 OVN 内置的 BFD 实现故障切换，由于暴露的是 OVN 原生的概念，需要用户对 OVN 的使用较为熟悉。
 
-    Egress Gateway 是针对 VPC NAT 网关的单点问题的改进，实现了水平扩展和故障快速切换，但是目前只实现了出网能力，没有入网能力。
+    Egress Gateway 支持多副本同时转发和故障切换，目前只做出网，不做入网。
 
 ### 配置外部网络
 
@@ -163,8 +163,8 @@ spec:
 
     当前实现中，`noDefaultEIP: true` 时外部 NAD 必须不配置 `ipam` 字段。该模式下不要配置 `ipam.type: kube-ovn`：控制器会将外部网卡标记为已分配但不写入 IP 地址，而 Kube-OVN IPAM 会持续等待该地址，导致 VPC 网关 Pod 一直处于 `ContainerCreating`。如果需要由 Kube-OVN IPAM 为 `net1` 分配地址，请将 `noDefaultEIP` 保持为 `false`。
 
-- 该 Subnet 用来管理可用的外部地址，网段内的地址将会通过 Macvlan 分配给 VPC 网关，请和网络管理员沟通给出可用的物理段 IP。
-- VPC 网关使用 Macvlan 做物理网络配置，`NetworkAttachmentDefinition` 的 `master` 需为对应物理网络网卡的网卡名。
+- 该 Subnet 用来管理可用的外部地址，网段内的地址会分配给 VPC 网关，请和网络管理员沟通给出可用的外部网段。
+- VPC 网关通过 NetworkAttachmentDefinition 和对应子网接入外部网络。下面示例使用 Macvlan，`master` 为对应物理网卡名。也可以使用其他能让外部访问网关地址的 CNI 插件。
 - `name` 外部网络名称。
 
 在 Macvlan 模式下，附属网卡会将数据包直接通过该节点网卡对外发送，L2/L3 层面的转发能力需要依赖底层网络设备。

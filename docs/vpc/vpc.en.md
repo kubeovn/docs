@@ -107,11 +107,11 @@ The VPC gateway function relies on Multus-CNI function, please refer to [multus-
 
     Subnets under custom VPCs do not support distributed gateways and centralized gateways under default VPCs.
 
-    Currently, custom VPCs support three solutions for external network connectivity: VPC NAT Gateway, OVN Gateway, and Egress Gateway. Among them, VPC NAT Gateway is the earliest supported egress method by Kube-OVN, creating a multi-NIC Pod for each VPC NAT Gateway, with one NIC connected to the custom VPC network and another NIC connected to the underlying physical network through Macvlan, implementing various ingress/egress operations through iptables within the Pod. This method currently supports the most features and has been used for the longest time, but it also has the disadvantages of single point of failure and complex usage.
+    Currently, custom VPCs support three solutions for external network connectivity: VPC NAT Gateway, OVN Gateway, and Egress Gateway. A VPC NAT Gateway creates a multi-NIC Pod for each gateway. One NIC joins the custom VPC, and the other joins an additional network. iptables in the Pod handles outbound and inbound traffic. The additional network comes from a NetworkAttachmentDefinition and its subnet. The default is one replica. When `replicas` is greater than 1 and BFD is enabled, traffic on a failed replica moves to the remaining replicas. This method supports the most features and has been used the longest, and its configuration is more involved.
 
     OVN Gateway uses various NAT capabilities natively supported within OVN to implement ingress/egress, which can improve performance through hardware acceleration and achieve failover through OVN's built-in BFD. Since it exposes OVN's native concepts, users need to be fairly familiar with OVN's application.
 
-    Egress Gateway is an improvement to address the single point issue of VPC NAT Gateway, implementing horizontal scaling and fast failover, but currently only implements egress capability without ingress capability.
+    Egress Gateway forwards through multiple replicas at the same time and fails over when a replica is unavailable. It currently provides outbound traffic only, not inbound traffic.
 
 ### Configuring the External Network
 
@@ -167,8 +167,8 @@ spec:
 
     With the current implementation, the external NAD must omit the `ipam` field when `noDefaultEIP: true`. Do not configure `ipam.type: kube-ovn` in this mode: the controller marks the external interface as allocated without an IP address, while Kube-OVN IPAM waits for that address, leaving the VPC gateway Pod in `ContainerCreating`. If `net1` should receive an address from Kube-OVN IPAM, keep `noDefaultEIP` set to `false`.
 
-- This Subnet is used to manage the available external addresses and the address will be allocated to VPC NAT Gateway through Macvlan, so please communicate with your network administrator to give you the available physical segment IPs.
-- The VPC gateway uses Macvlan for physical network configuration, and `master` of `NetworkAttachmentDefinition` should be the NIC name of the corresponding physical network NIC.
+- This Subnet manages the external addresses allocated to the VPC NAT Gateway. Ask the network administrator for an available external prefix.
+- The VPC gateway reaches the external network through a NetworkAttachmentDefinition and its subnet. The example below uses Macvlan, and `master` is the physical NIC name. Another CNI plugin can be used when the external network can reach the gateway address.
 - `name`: External network name.
 
 For macvlan mode, the nic will send packets directly through that node NIC,
