@@ -263,7 +263,7 @@ Routing Policies
      30000                              ip4.dst == 172.18.0.2         reroute                100.64.0.3
      30000                              ip4.dst == 172.18.0.3         reroute                100.64.0.2
      30000                              ip4.dst == 172.18.0.4         reroute                100.64.0.4
-     29100                  ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12
      29000 ip4.src == $ovn.default.kube.ovn.control.plane_ip4         reroute                100.64.0.2
      29000       ip4.src == $ovn.default.kube.ovn.worker2_ip4         reroute                100.64.0.4
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
@@ -293,7 +293,7 @@ Routing Policies
      30000                              ip4.dst == 172.18.0.2         reroute                100.64.0.3
      30000                              ip4.dst == 172.18.0.3         reroute                100.64.0.2
      30000                              ip4.dst == 172.18.0.4         reroute                100.64.0.4
-     29100                  ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12, 10.16.0.13
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12, 10.16.0.13
      29000 ip4.src == $ovn.default.kube.ovn.control.plane_ip4         reroute                100.64.0.2
      29000       ip4.src == $ovn.default.kube.ovn.worker2_ip4         reroute                100.64.0.4
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
@@ -435,8 +435,8 @@ gateway2-fcc6b8b87-wmww6   1/1     Running   0          2m18s   192.168.0.2   ku
 
 $ kubectl ko nbctl lr-policy-list vpc1
 Routing Policies
-     29100                  ip4.src == $VEG.<hash>.ipv4         reroute                192.168.0.2, 192.168.0.3
-     29090                  ip4.src == $VEG.<hash>.ipv4            drop
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                192.168.0.2, 192.168.0.3
+     29090                        ip4.src == $VEG.<hash>.ipv4            drop
 
 $ kubectl ko nbctl list bfd
 _uuid               : 223ede10-9169-4c7d-9524-a546e24bfab5
