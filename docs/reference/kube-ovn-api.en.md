@@ -876,7 +876,7 @@ In each CRD definition, the Condition field in Status follows the above format, 
 
 | Property Name | Type | Description |
 | --- | --- | --- |
-| enabled | Bool | Whether to enable BFD health monitoring. The VPC field to enable is `spec.bfdPort.enabled`, not `spec.bfd.enabled` |
+| enabled | Bool | Whether to enable BFD health monitoring. Enable `spec.bfdPort.enabled` on the VPC |
 | minRX | Int32 | BFD minimum receive interval in milliseconds, default 1000 |
 | minTX | Int32 | BFD minimum transmit interval in milliseconds, default 1000 |
 | multiplier | Int32 | BFD detection multiplier, default 3 |
@@ -965,7 +965,7 @@ In each CRD definition, the Condition field in Status follows the above format, 
 
 | Property Name | Type | Description |
 | --- | --- | --- |
-| enabled | Boolean | Whether to enable BFD. Defaults to false. The gateway field is `spec.bfd.enabled`. Enable `spec.bfdPort.enabled` on the VPC; the controller reads VPC `status.bfdPort`, not `spec.bfd.enabled` |
+| enabled | Boolean | Whether to enable BFD. Defaults to false. The gateway field is `spec.bfd.enabled`. Enable `spec.bfdPort.enabled` on the VPC. The controller reads VPC `status.bfdPort` |
 | minRX | Int32 | Minimum BFD receive interval (ms). Defaults to 1000 |
 | minTX | Int32 | Minimum BFD transmit interval (ms). Defaults to 1000 |
 | multiplier | Int32 | BFD detection multiplier. Defaults to 3 |
@@ -975,7 +975,7 @@ In each CRD definition, the Condition field in Status follows the above format, 
 | Property Name | Type | Description |
 | --- | --- | --- |
 | snat | Boolean | Whether to apply SNAT/MASQUERADE to matched egress traffic. Defaults to false |
-| ipBlocks | []String | Source CIDRs entering the VPC logical router, not destination prefixes |
+| ipBlocks | []String | Source CIDRs entering the VPC logical router |
 | subnets | []String | List of subnet names to match |
 
 ##### VpcEgressGatewayNodeSelector

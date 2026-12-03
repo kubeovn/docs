@@ -13,7 +13,7 @@
 VPC Egress Gateway 用于控制 VPC（包括默认 VPC）内 Pod 使用一组固定地址访问外部网络，并具有以下特点：
 
 - 通过 ECMP 实现 Active-Active 高可用，可实现吞吐量横向扩展
-- 通过 BFD 探测网关副本到 VPC BFD Port 的连通性，并在副本失效后切换。BFD 不探测外部交换机或外部网关。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`；默认 1000/1000/3 约 4 秒，不是小于 1 秒
+- 通过 BFD 探测网关副本到 VPC BFD Port 的连通性，并在副本失效后切换。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`，默认 1000/1000/3 约为 4 秒
 - 支持 IPv6 及双栈
 - 可通过 Namespace 选择器和 Pod 选择器实现细粒度路由控制
 - 可通过 Node 选择器，实现 Egress Gateway 灵活调度
@@ -24,7 +24,7 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 同时 VPC Egress Gateway 具有如下限制：
 
-- 外部网卡通过 Macvlan 接入物理网络。该网络必须允许自定义 MAC，且不能与节点已有地址冲突。不要据此把集群默认子网改成 Underlay；出口网关只匹配进入该 VPC 逻辑路由器的源地址
+- 外部网卡通过 Macvlan 接入物理网络。该网络必须允许自定义 MAC，且不能与节点已有地址冲突。出口网关匹配进入该 VPC 逻辑路由器的源地址
 - Gateway 多实例模式下需要占用多个 Egress IP
 - 目前只支持 SNAT，不支持 EIP 和 DNAT
 - 目前不支持记录源地址转换关系
@@ -234,7 +234,7 @@ $ kubectl exec gateway1-b9f8b4448-76lhm -c gateway -- iptables -t nat -S
 -A VEG-MASQUERADE -j MASQUERADE --random-fully
 ```
 
-> 不要再查找 `-s 10.16.0.0/16 -j MASQUERADE`。当前实现把 SNAT 放在 `VEG-MASQUERADE` 链中。`snat: false` 的源地址会在这条链之前插入 `RETURN`。`READY=true` 只表示网关副本已经拿到地址并完成协调，不表示外部网络已经接受该源地址。
+> SNAT 规则位于 `VEG-MASQUERADE` 链。`snat: false` 的源地址会在这条链之前插入 `RETURN`。`READY=true` 表示网关副本已经拿到地址并完成协调。
 
 在 Gateway Pod 中抓包验证网络流量：
 
@@ -554,8 +554,8 @@ Egress 策略：
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `snat` | `boolean` | 是 | `false` | 是否对匹配的源地址做 SNAT/MASQUERADE。默认 `false` 时，外网必须能把该源网段路由回来，否则 `READY` 仍可为 `true` 但回程失败。 | `true` |
-| `ipBlocks` | `string array` | 是 | - | 进入该 VPC 逻辑路由器的源 CIDR，不是访问目标。填成外网目标网段不会命中，`READY` 仍可为 `true`。未进入该逻辑路由器的流量，例如 Pod 从 Underlay 网卡直接发出，也不会命中。 | `192.168.0.0/24` |
-| `subnets` | `string array` | 是 | - | 作为流量来源的 VPC 子网名称。控制器使用子网 CIDR 匹配进入该 VPC 逻辑路由器的源地址，不是按子网名称过滤 Pod。 | `subnet1` |
+| `ipBlocks` | `string array` | 是 | - | 进入该 VPC 逻辑路由器的源 CIDR。 | `192.168.0.0/24` |
+| `subnets` | `string array` | 是 | - | 作为流量来源的 VPC 子网名称。控制器使用子网 CIDR 匹配进入该 VPC 逻辑路由器的源地址。 | `subnet1` |
 
 Selectors：
 

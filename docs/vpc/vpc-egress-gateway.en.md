@@ -13,7 +13,7 @@
 **VPC Egress Gateway** is used to control external network access for Pods within a VPC (including the default VPC) with a group of static addresses and has the following features:
 
 - Achieves Active-Active high availability through ECMP, enabling horizontal throughput scaling
-- Detects replica failure by probing the gateway internal address against the VPC BFD port, then fails over. BFD does not probe the external switch or gateway. Detection time is about `(multiplier + 1) * max(minRX, minTX)`; the default 1000/1000/3 is about 4 seconds, not under 1 second
+- Detects replica failure by probing the gateway internal address against the VPC BFD port, then fails over. Detection time is about `(multiplier + 1) * max(minRX, minTX)`. The default 1000/1000/3 is about 4 seconds
 - Supports IPv6 and dual-stack
 - Enables granular routing control through `NamespaceSelector` and `PodSelector`
 - Allows flexible scheduling of Egress Gateway through `NodeSelector`
@@ -24,7 +24,7 @@ For interface metrics, conntrack NAT metrics, and JSON flow logs, refer to [VPC 
 
 At the same time, VPC Egress Gateway has the following limitations:
 
-- Connects the external NIC with Macvlan. The physical network must allow custom MAC addresses and must not overlap existing node addresses. Do not convert the cluster default subnet to Underlay for this feature; the gateway matches only source addresses that enter the VPC logical router
+- Connects the external NIC with Macvlan. The physical network must allow custom MAC addresses and must not overlap existing node addresses. The gateway matches source addresses that enter the VPC logical router
 - In multi-instance Gateway mode, multiple Egress IPs are required
 - Currently, only supports SNAT; EIP and DNAT are not supported
 - Currently, recording source address translation relationships is not supported
@@ -234,7 +234,7 @@ $ kubectl exec gateway1-b9f8b4448-76lhm -c gateway -- iptables -t nat -S
 -A VEG-MASQUERADE -j MASQUERADE --random-fully
 ```
 
-> Do not look for `-s 10.16.0.0/16 -j MASQUERADE`. Current releases put SNAT in the `VEG-MASQUERADE` chain. Sources with `snat: false` get a `RETURN` rule before that chain. `READY=true` only means the gateway replicas have addresses and reconciliation finished. It does not mean the external network accepted the source address.
+> SNAT rules are in the `VEG-MASQUERADE` chain. Sources with `snat: false` get a `RETURN` rule before that chain. `READY=true` means the gateway replicas have addresses and reconciliation finished.
 
 Capture packets in the Gateway Pod to verify network traffic:
 
@@ -508,7 +508,7 @@ Spec:
 | `policies` | `object array` | Yes | - | Egress policies. Can be used alone or together with `selectors`. At least one of `policies` or `selectors` is required. | - |
 | `selectors` | `object array` | Yes | - | Select traffic sources by namespace and Pod selectors. Matched Pods are SNAT/MASQUERADE'd. Can be used alone. Do not add an empty selector; an empty selector selects every allocated Pod in the VPC and forces SNAT. | - |
 | `nodeSelector` | `object array` | Yes | - | Node selector applied to the workload. The workload (Deployment/Pod) will run on the selected nodes. | - |
-| `trafficPolicy` | `string` | Yes | `Cluster` | Available values: `Cluster`/`Local`. `Local` does not require BFD and matches only default-VPC sources that also match a node-local port group. Custom VPC Pods still use the cluster policy. When set to `Local`, matching traffic prefers the instance on the same node and fails over to other instances if that instance is down. | `Local` |
+| `trafficPolicy` | `string` | Yes | `Cluster` | Available values: `Cluster`/`Local`. `Local` matches default-VPC sources that also match a node-local port group. Custom VPC Pods use the cluster policy. When set to `Local`, matching traffic prefers the instance on the same node and fails over to other instances if that instance is down. | `Local` |
 | `podAntiAffinity` | `string` | Yes | `Required` | Pod anti-affinity mode. `Required` (default) spreads replicas across nodes for node-level HA; `Preferred` allows co-located replicas without node-level HA. Changing from `Preferred` to `Required` only takes effect after pod recreation. | `Preferred` |
 | `priorityClassName` | `string` | Yes | - | PriorityClass name for the workload pods. Falls back to the cluster default Pod priority when unset. | `high-priority` |
 | `bandwidth` | `object` | Yes | - | Per-replica ingress and egress bandwidth limits. | - |
@@ -554,8 +554,8 @@ Egress Policies:
 | Fields | Type | Optional | Default Value | Description | Example |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `snat` | `boolean` | Yes | `false` | Whether to SNAT/MASQUERADE the matched source. The default `false` forwards without NAT, so the external network must route that source prefix back. Otherwise `READY` can still be `true` while return traffic fails. | `true` |
-| `ipBlocks` | `string array` | Yes | - | Source CIDRs entering the VPC logical router, not destination prefixes. An external destination prefix matches nothing, and `READY` can still be `true`. Traffic that never enters that router, such as a Pod sending from an underlay NIC, is not matched. | `192.168.0.0/24` |
-| `subnets` | `string array` | Yes | - | VPC subnet names used as traffic sources. The controller matches their CIDRs as sources entering the VPC logical router. It does not filter Pods by subnet name. | `subnet1` |
+| `ipBlocks` | `string array` | Yes | - | Source CIDRs entering the VPC logical router. | `192.168.0.0/24` |
+| `subnets` | `string array` | Yes | - | VPC subnet names used as traffic sources. The controller matches their CIDRs as sources entering the VPC logical router. | `subnet1` |
 
 Selectors:
 
