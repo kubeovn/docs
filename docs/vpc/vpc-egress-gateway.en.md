@@ -4,16 +4,16 @@
 
     Subnets under custom VPCs do not support distributed gateways and centralized gateways under default VPCs.
 
-    Currently, custom VPCs support three solutions for external network connectivity: VPC NAT Gateway, OVN Gateway, and Egress Gateway. Among them, VPC NAT Gateway is the earliest supported egress method by Kube-OVN, creating a multi-NIC Pod for each VPC NAT Gateway, with one NIC connected to the custom VPC network and another NIC connected to the underlying physical network through Macvlan, implementing various ingress/egress operations through iptables within the Pod. This method currently supports the most features and has been used for the longest time, but it also has the disadvantages of single point of failure and complex usage.
+    Currently, custom VPCs support three solutions for external network connectivity: VPC NAT Gateway, OVN Gateway, and Egress Gateway. A VPC NAT Gateway creates a multi-NIC Pod for each gateway. One NIC joins the custom VPC, and the other joins an additional network. iptables in the Pod handles outbound and inbound traffic. The additional network comes from a NetworkAttachmentDefinition and its subnet. The default is one replica. When `replicas` is greater than 1 and BFD is enabled, traffic on a failed replica moves to the remaining replicas. This method supports the most features and has been used the longest, and its configuration is more involved.
 
     OVN Gateway uses various NAT capabilities natively supported within OVN to implement ingress/egress, which can improve performance through hardware acceleration and achieve failover through OVN's built-in BFD. Since it exposes OVN's native concepts, users need to be fairly familiar with OVN's application.
 
-    Egress Gateway is an improvement to address the single point issue of VPC NAT Gateway, implementing horizontal scaling and fast failover, but currently only implements egress capability without ingress capability.
+    Egress Gateway forwards through multiple replicas at the same time and fails over when a replica is unavailable. It currently provides outbound traffic only, not inbound traffic.
 
 **VPC Egress Gateway** is used to control external network access for Pods within a VPC (including the default VPC) with a group of static addresses and has the following features:
 
 - Achieves Active-Active high availability through ECMP, enabling horizontal throughput scaling
-- Implements fast failover (<1s) via BFD
+- Moves traffic to the remaining replicas after a gateway replica fails. Detection time is about `(multiplier + 1) * max(minRX, minTX)`. The default 1000/1000/3 is about 4 seconds. The check only watches the gateway replicas, so an external switch failure does not move the traffic
 - Supports IPv6 and dual-stack
 - Enables granular routing control through `NamespaceSelector` and `PodSelector`
 - Allows flexible scheduling of Egress Gateway through `NodeSelector`
@@ -24,22 +24,24 @@ For interface metrics, conntrack NAT metrics, and JSON flow logs, refer to [VPC 
 
 At the same time, VPC Egress Gateway has the following limitations:
 
-- Uses macvlan for underlying network connectivity, requiring [Underlay support](../start/underlay.en.md#environment-requirements) from the underlying network
+- The external NIC joins an additional network. The additional network comes from a NetworkAttachmentDefinition and its subnet. If the plugin uses a custom MAC, the underlying network must allow that MAC, and the address must not overlap an existing node address. The gateway handles outbound traffic that enters the VPC network from Pods in that VPC. Traffic that leaves directly from a Pod's own additional NIC does not pass through this gateway
 - In multi-instance Gateway mode, multiple Egress IPs are required
-- Currently, only supports SNAT; EIP and DNAT are not supported
-- Currently, recording source address translation relationships is not supported
+- Currently only SNAT is supported. EIP and DNAT are not supported
+- The gateway status does not store source address translation records. Enable the observability sidecar conntrack flow log to inspect them
 
 ## Implementation Details
 
-Each Egress Gateway consists of multiple Pods with multiple network interfaces. Each Pod has two network interfaces: one joins the virtual network for communication within the VPC, and the other connects to the underlying physical network via Macvlan for external network communication. Virtual network traffic ultimately accesses the external network through NAT within the Egress Gateway instances.
+Each Egress Gateway runs as one or more Pods with two network interfaces. One interface joins the VPC, and the other joins an additional network. Selected outbound traffic is delivered to a gateway Pod and leaves through the external interface. When SNAT is enabled, the outside sees the gateway external address. When it is not, the outside still sees the original Pod address.
 
 ![](../static/vpc-eg-1.png)
 
-Each Egress Gateway instance registers its address in the OVN routing table. When a Pod within the VPC needs to access the external network, OVN uses source address hashing to forward traffic to multiple Egress Gateway instance addresses, achieving load balancing. As the number of Egress Gateway instances increases, throughput can also scale horizontally.
+Selected outbound traffic is spread across the healthy replicas. Adding replicas can increase throughput.
 
 ![](../static/vpc-eg-2.png)
 
-OVN uses the BFD protocol to probe multiple Egress Gateway instances. When an Egress Gateway instance fails, OVN marks the corresponding route as unavailable, enabling rapid failure detection and recovery.
+BFD checks whether each gateway replica can still forward traffic. After a replica fails, outbound traffic moves to the remaining healthy replicas. The check does not pass through the external switch, so an external switch or gateway failure does not move the traffic.
+
+If BFD is disabled and no replica is available, selected traffic on the default VPC still leaves from the node, and the outside sees the node IP. A custom VPC has no such fallback. If BFD is enabled and no replica is available, selected traffic is dropped.
 
 ![](../static/vpc-eg-3.png)
 
@@ -85,6 +87,8 @@ Reference this subnet with `internalSubnet` in the VPC Egress Gateway. In this s
 ### Creating a Network Attachment Definition
 
 The VPC Egress Gateway uses multiple NICs to access both the VPC and the external network, so you need to create a Network Attachment Definition to connect to the external network. An example of using the `macvlan` plugin with IPAM provided by Kube-OVN is shown below:
+
+> Replace `master`, `cidrBlock`, and `gateway` with a real external Layer 2 network on the node. It must not overlap docker0 or any other existing prefix. Do not copy `eth1` or `172.17.0.0/16` as-is.
 
 ```yaml
 apiVersion: k8s.cni.cncf.io/v1
@@ -142,7 +146,7 @@ spec:
         - ovn-default
 ```
 
-The above resource creates a VPC Egress Gateway named gateway1 for VPC `ovn-cluster` under the default namespace, and all Pods under the `ovn-default` subnet (10.16.0.0/16) within `ovn-cluster` VPC will access the external network via the `macvlan1` subnet with SNAT applied.
+The resource above creates a single-replica VPC Egress Gateway named gateway1 for VPC `ovn-cluster` in the default namespace. Pods in the `ovn-default` subnet reach the external network through gateway1. Because `snat` is true, the external network sees the gateway external IP, and the traffic leaves through `macvlan1`.
 
 For the non-primary CNI example above, create the gateway with the internal subnet explicitly selected and use a policy instead of selectors:
 
@@ -224,8 +228,13 @@ $ kubectl exec gateway1-b9f8b4448-76lhm -c gateway -- iptables -t nat -S
 -P INPUT ACCEPT
 -P OUTPUT ACCEPT
 -P POSTROUTING ACCEPT
--A POSTROUTING -s 10.16.0.0/16 -j MASQUERADE --random-fully
+-A PREROUTING -i eth0 -j MARK --set-xmark 0x4000/0x4000
+-A POSTROUTING -j VEG-MASQUERADE
+-A VEG-MASQUERADE -j MARK --set-xmark 0x0/0xffffffff
+-A VEG-MASQUERADE -j MASQUERADE --random-fully
 ```
+
+> SNAT rules are in the `VEG-MASQUERADE` chain. Sources with `snat: false` get a `RETURN` rule before that chain. `READY=true` means the gateway replicas have addresses and reconciliation finished.
 
 Capture packets in the Gateway Pod to verify network traffic:
 
@@ -254,11 +263,13 @@ Routing Policies
      30000                              ip4.dst == 172.18.0.2         reroute                100.64.0.3
      30000                              ip4.dst == 172.18.0.3         reroute                100.64.0.2
      30000                              ip4.dst == 172.18.0.4         reroute                100.64.0.4
-     29100                            ip4.src == 10.16.0.0/16         reroute                10.16.0.12
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12
      29000 ip4.src == $ovn.default.kube.ovn.control.plane_ip4         reroute                100.64.0.2
      29000       ip4.src == $ovn.default.kube.ovn.worker2_ip4         reroute                100.64.0.4
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
 ```
+
+> In this example `snat` is true, so the source address seen outside is `status.externalIPs`. Unselected default-VPC traffic still leaves from the node, and the outside sees the node IP.
 
 If you need to enable load balancing, modify `.spec.replicas` as shown in the following example:
 
@@ -268,7 +279,7 @@ vpcegressgateway.kubeovn.io/gateway1 scaled
 
 $ kubectl get veg gateway1
 NAME       VPC           REPLICAS   BFD ENABLED   EXTERNAL SUBNET   PHASE       READY   AGE
-gateway1   ovn-cluster   2          false         macvlan           Completed   true    39m
+gateway1   ovn-cluster   2          false         macvlan1          Completed   true    39m
 
 $ kubectl get pod -l ovn.kubernetes.io/vpc-egress-gateway=gateway1 -o wide
 NAME                       READY   STATUS    RESTARTS   AGE   IP           NODE               NOMINATED NODE   READINESS GATES
@@ -282,7 +293,7 @@ Routing Policies
      30000                              ip4.dst == 172.18.0.2         reroute                100.64.0.3
      30000                              ip4.dst == 172.18.0.3         reroute                100.64.0.2
      30000                              ip4.dst == 172.18.0.4         reroute                100.64.0.4
-     29100                            ip4.src == 10.16.0.0/16         reroute                10.16.0.12, 10.16.0.13
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12, 10.16.0.13
      29000 ip4.src == $ovn.default.kube.ovn.control.plane_ip4         reroute                100.64.0.2
      29000       ip4.src == $ovn.default.kube.ovn.worker2_ip4         reroute                100.64.0.4
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
@@ -309,7 +320,7 @@ spec:
       snat: true
 ```
 
-PrimaryCNI mode preserves the primary CNI's default route and existing NAT and raw table rules. OVN uses the internal attachment IP as the reroute next hop and reports it in `status.internalIPs`; the primary CNI Pod IP is used as the external address and reported in `status.externalIPs`. IPv4 SNAT or IPv6 NAT66 applies only to traffic entering through the internal attachment and leaving through `eth0`.
+PrimaryCNI mode uses the Pod primary NIC to reach the external network. `status.internalIPs` is the address inside the VPC that delivers traffic to the gateway, and `status.externalIPs` is the address on the gateway external NIC. When SNAT is enabled, the outside sees `status.externalIPs`. Only traffic that enters through the internal NIC and leaves through the primary NIC passes through this gateway.
 
 When `snat` is set to `false` in a policy, the external network must have a route that returns traffic to the VPC prefix. PrimaryCNI mode does not support `externalSubnet`, `externalIPs`, `externalIPPool`, BGP, EVPN, selectors, bandwidth, or observability configuration. When `externalNetworkMode` is omitted, the default `Attachment` mode is used and requires `externalSubnet`.
 
@@ -338,6 +349,8 @@ spec:
     - matchLabels:
         kubernetes.io/hostname: kube-ovn-worker
 ```
+
+> `podAntiAffinity` defaults to `Required`. The selector above allows only one node, so the second replica stays Pending. For multiple replicas, select at least `replicas` nodes or set `podAntiAffinity` to `Preferred`.
 
 Instead of listing literal addresses, you can reference named `IPPool`
 resources with `internalIPPool` and `externalIPPool`. Each pool must belong to
@@ -399,7 +412,7 @@ spec:
   vpc: vpc1
   replicas: 2
   internalSubnet: subnet1
-  externalSubnet: macvlan
+  externalSubnet: macvlan1
   bfd:
     enabled: true
   policies:
@@ -413,7 +426,7 @@ To view VPC Egress Gateway information:
 ```shell
 $ kubectl get veg gateway2 -o wide
 NAME       VPC    REPLICAS   BFD ENABLED   EXTERNAL SUBNET   PHASE       READY   INTERNAL IPS                    EXTERNAL IPS                    WORKING NODES                            AGE
-gateway2   vpc1   2          true          macvlan           Completed   true    ["192.168.0.2","192.168.0.3"]   ["172.17.0.13","172.17.0.14"]   ["kube-ovn-worker","kube-ovn-worker2"]   58s
+gateway2   vpc1   2          true          macvlan1          Completed   true    ["192.168.0.2","192.168.0.3"]   ["172.17.0.13","172.17.0.14"]   ["kube-ovn-worker","kube-ovn-worker2"]   58s
 
 $ kubectl get pod -l ovn.kubernetes.io/vpc-egress-gateway=gateway2 -o wide
 NAME                       READY   STATUS    RESTARTS   AGE     IP            NODE               NOMINATED NODE   READINESS GATES
@@ -422,8 +435,8 @@ gateway2-fcc6b8b87-wmww6   1/1     Running   0          2m18s   192.168.0.2   ku
 
 $ kubectl ko nbctl lr-policy-list vpc1
 Routing Policies
-     29100                       ip4.src == 192.168.0.0/24         reroute                192.168.0.2, 192.168.0.3
-     29090                       ip4.src == 192.168.0.0/24            drop
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                192.168.0.2, 192.168.0.3
+     29090                        ip4.src == $VEG.<hash>.ipv4            drop
 
 $ kubectl ko nbctl list bfd
 _uuid               : 223ede10-9169-4c7d-9524-a546e24bfab5
@@ -467,9 +480,9 @@ Session 1
 
 | Fields | Type | Optional | Default Value | Description | Example |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | Yes | `false` | Whether to enable the BFD Port. | `true` |
-| `ip` | `string` | No | - | The IP address used by the BFD Port. Must NOT conflict with other addresses. IPv4, IPv6 and dual-stack are supported. | `169.255.255.255` / `fdff::1` / `169.255.255.255,fdff::1` |
-| `nodeSelector` | `object` | Yes | - | Label selector used to select nodes that carries the BFD Port work. the BFD Port binds an OVN HA Chassis Group of selected nodes and works in Active/Backup mode. If this field is not specified, Kube-OVN automatically selects up to three nodes. You can view all OVN HA Chassis Group resources by executing `kubectl ko nbctl list ha_chassis_group`. | - |
+| `enabled` | `boolean` | Yes | `false` | After this is enabled, the gateway can move traffic away from a failed replica. Existing Pod networks and the current egress path stay unchanged. | `true` |
+| `ip` | `string` | No | - | Address used for the probe. It must not conflict with an existing address. IPv4, IPv6, and dual-stack are supported. | `169.255.255.255` / `fdff::1` / `169.255.255.255,fdff::1` |
+| `nodeSelector` | `object` | Yes | - | Nodes that run the probe. Only one selected node probes at a time; the others stay on standby. When omitted, Kube-OVN selects up to three nodes. | - |
 | `nodeSelector.matchLabels` | `dict/map` | Yes | - | A map of {key,value} pairs. | - |
 | `nodeSelector.matchExpressions` | `object array` | Yes | - | A list of label selector requirements. The requirements are ANDed. | - |
 
@@ -483,24 +496,23 @@ Spec:
 | `replicas` | `integer/int32` | Yes | `1` | Replicas. | `2` |
 | `prefix` | `string` | Yes | - | Prefix of the workload deployment name. This field is immutable. | `veg-` |
 | `image` | `string` | Yes | - | The image used by the workload deployment. | `docker.io/kubeovn/kube-ovn:v1.14.0-debug` |
-| `externalNetworkMode` | `string` | Yes | `Attachment` | External network mode. `Attachment` uses `externalSubnet` for the external network; `PrimaryCNI` uses the primary Pod CNI interface `eth0` and connects to the internal Kube-OVN network through a Multus attachment. | `PrimaryCNI` |
-| `internalSubnet` | `string` | Yes | Name of the default subnet within the VPC. | Name of the subnet used to access the VPC network. | `subnet1` |
-| `externalSubnet` | `string` | No | - | Name of the subnet used to access the external network. | `ext1` |
+| `internalSubnet` | `string` | Yes | Name of the default subnet within the VPC. | Subnet used by the gateway Pods inside the VPC. Uses the VPC default subnet when omitted. | `subnet1` |
+| `externalSubnet` | `string` | No | - | Subnet of the gateway external NIC. Required in `Attachment` mode. When SNAT is enabled, the source address seen outside is allocated from this subnet. | `ext1` |
 | `externalNetworkMode` | `string` | Yes | `Attachment` | External network mode. `Attachment` (default) uses the externalSubnet for the external network; `PrimaryCNI` uses the pod's primary network as the external network. Immutable after creation. PrimaryCNI mode does not support externalIP/externalIPPool/BGP/EVPN/selectors/bandwidth/observability. Only available in non-primary CNI mode. | `PrimaryCNI` |
-| `internalIPs` | `string array` | Yes | - | IP addresses used for accessing the VPC network. IPv4, IPv6 and dual-stack are supported. The number of IPs specified must NOT be less than `replicas`. It is recommended to set the number to `<replicas> + 1` to avoid extreme cases where the Pod is not created properly. | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
-| `externalIPs` | `string array` | Yes | - | IP addresses used for accessing the external network. IPv4, IPv6 and dual-stack are supported. The number of IPs specified must NOT be less than `replicas`. It is recommended to set the number to `<replicas> + 1` to avoid extreme cases where the Pod is not created properly. | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `internalIPs` | `string array` | Yes | - | Addresses used by the gateway Pods inside the VPC. IPv4, IPv6, and dual-stack are supported. Provide at least `replicas` addresses. Reserve `<replicas> + 1` so a replacement Pod can still get an address. | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `externalIPs` | `string array` | Yes | - | Addresses used by the gateway external NIC. IPv4, IPv6, and dual-stack are supported. Traffic selected by `selectors`, and policies with `snat: true`, is seen outside from these addresses. With `snat: false`, the outside still sees the original Pod address. Provide at least `replicas` addresses. Reserve `<replicas> + 1` so a replacement Pod can still get an address. | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
 | `internalIPPool` | `string` | Yes | - | Name of an `IPPool` used to allocate internal addresses. The pool subnet must match `internalSubnet`; mutually exclusive with `internalIPs`. | `veg-internal` |
 | `externalIPPool` | `string` | Yes | - | Name of an `IPPool` used to allocate external addresses. The pool subnet must match `externalSubnet`; mutually exclusive with `externalIPs`. | `veg-external` |
 | `bfd` | `object` | Yes | - | BFD Configuration. | - |
-| `policies` | `object array` | Yes | - | Egress policies. Configurable when `selectors` is configured. | - |
-| `selectors` | `object array` | Yes | - | Configure Egress policies by namespace selectors and Pod selectors. SNAT/MASQUERADE will be applied to the matched Pods. Configurable when `policies` is configured. | - |
+| `policies` | `object array` | Yes | - | Select outbound traffic by subnet or source address range. Can be used alone or together with `selectors`. At least one of the two is required. | - |
+| `selectors` | `object array` | Yes | - | Select Pods by namespace and Pod labels. Selected Pods leave through this gateway, and the outside sees the gateway external IP. A selector entry with neither `namespaceSelector` nor `podSelector` selects every allocated non-host-network Pod in the VPC. Omitting `selectors` does not select Pods by label. Can be used alone. | - |
 | `nodeSelector` | `object array` | Yes | - | Node selector applied to the workload. The workload (Deployment/Pod) will run on the selected nodes. | - |
-| `trafficPolicy` | `string` | Yes | `Cluster` | Available values: `Cluster`/`Local`. **Effective only when BFD is enabled**. When set to `Local`, Egress traffic will be redirected to the VPC Egress Gateway instance running on the same node if available. If the instance is down, Egress traffic will be redirected to other instances. | `Local` |
+| `trafficPolicy` | `string` | Yes | `Cluster` | `Cluster` spreads selected traffic across healthy replicas. `Local` prefers the replica on the Pod's node and uses another replica when that one is unavailable. `Local` applies only to the default VPC. | `Local` |
 | `podAntiAffinity` | `string` | Yes | `Required` | Pod anti-affinity mode. `Required` (default) spreads replicas across nodes for node-level HA; `Preferred` allows co-located replicas without node-level HA. Changing from `Preferred` to `Required` only takes effect after pod recreation. | `Preferred` |
 | `priorityClassName` | `string` | Yes | - | PriorityClass name for the workload pods. Falls back to the cluster default Pod priority when unset. | `high-priority` |
 | `bandwidth` | `object` | Yes | - | Per-replica ingress and egress bandwidth limits. | - |
-| `bandwidth.ingress` | `integer or string` | Yes | - | Limit for traffic entering the VPC from the external network. | `1024` / `1Gi` |
-| `bandwidth.egress` | `integer or string` | Yes | - | Limit for traffic leaving the VPC for the external network. | `1024` / `1Gi` |
+| `bandwidth.ingress` | `integer or string` | Yes | - | Limit for traffic returning to this gateway from the external network. | `1024` / `1Gi` |
+| `bandwidth.egress` | `integer or string` | Yes | - | Limit for traffic leaving this gateway for the external network. | `1024` / `1Gi` |
 
 ##### Bandwidth Limits
 
@@ -531,7 +543,7 @@ BFD Configuration:
 
 | Fields | Type | Optional | Default Value | Description | Example |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | Yes | `false` | Whether to enable BFD. | `true` |
+| `enabled` | `boolean` | Yes | `false` | Moves traffic from a failed replica to the remaining replicas. Detection time is about `(multiplier + 1) * max(minRX, minTX)`. Enable `bfdPort` on the VPC first. The check only watches the gateway replicas. | `true` |
 | `minRX` | `integer/int32` | Yes | `1000` | BFD minRX in milliseconds. | `500` |
 | `minTX` | `integer/int32` | Yes | `1000` | BFD minTX in milliseconds. | `500` |
 | `multiplier` | `integer/int32` | Yes | `3` | BFD multiplier. | `1` |
@@ -540,9 +552,9 @@ Egress Policies:
 
 | Fields | Type | Optional | Default Value | Description | Example |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `snat` | `boolean` | Yes | `false` | Whether to enable SNAT/MASQUERADE. | `true` |
-| `ipBlocks` | `string array` | Yes | - | IP range segments applied to this Gateway. Both IPv4 and IPv6 are supported. | `192.168.0.1` / `192.168.0.0/24` |
-| `subnets` | `string array` | Yes | - | The VPC subnet name applied to this Gateway. IPv4, IPv6 and dual-stack subnets are supported. | `subnet1` |
+| `snat` | `boolean` | Yes | `false` | Whether the outside sees the gateway external IP. `true` shows the gateway external IP. `false` keeps the original Pod IP, so the external network must be able to return traffic to that address. | `true` |
+| `ipBlocks` | `string array` | Yes | - | Source address ranges whose outbound traffic leaves through this gateway. With `snat` set to true, the external network sees the gateway external IP. With `snat` set to false, it still sees the original Pod IP. | `192.168.0.0/24` |
+| `subnets` | `string array` | Yes | - | Subnet names whose Pods leave through this gateway. The result is the same as writing that subnet's current CIDR in `ipBlocks`. The address seen outside follows this policy's `snat` setting. If the subnet does not exist or is not ready, the gateway does not become ready. | `subnet1` |
 
 Selectors:
 
@@ -567,10 +579,10 @@ Status:
 
 | Fields | Type | Description | Example |
 | :--- | :--- | :--- | :--- |
-| `ready` | `boolean` | Whether the gateway is ready. | `true` |
+| `ready` | `boolean` | The gateway replicas have addresses and reconciliation finished. To confirm selected traffic uses the gateway, check the source address seen outside: it equals `externalIPs` when SNAT is enabled, and remains the original Pod address when SNAT is not enabled. | `true` |
 | `phase` | `string` | The gateway processing phase. | `Pending` / `Processing` / `Completed` |
-| `internalIPs` | `string array` | IP addresses used to access the VPC network. | - |
-| `externalIPs` | `string array` | IP addresses used to access the external network. | - |
+| `internalIPs` | `string array` | Addresses of the gateway Pods inside the VPC. Selected outbound traffic is delivered to these addresses. | - |
+| `externalIPs` | `string array` | Addresses on the gateway external NIC. When SNAT is enabled, the outside sees these addresses. | - |
 | `workload` | `object` | Workload information. | - |
 | `workload.apiVersion` | `string` | Workload API version. | `apps/v1` |
 | `workload.kind` | `string` | Workload kind. | `Deployment` |
