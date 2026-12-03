@@ -146,7 +146,7 @@ spec:
         - ovn-default
 ```
 
-The above resource creates a VPC Egress Gateway named gateway1 for VPC `ovn-cluster` under the default namespace, and all Pods under the `ovn-default` subnet (10.16.0.0/16) within `ovn-cluster` VPC will access the external network via the `macvlan1` subnet with SNAT applied.
+The resource above creates a single-replica VPC Egress Gateway named gateway1 for VPC `ovn-cluster` in the default namespace. The controller resolves `ovn-default` in `subnets` to that Subnet's current CIDR, which is `10.16.0.0/16` in this example. Packets that enter the `ovn-cluster` logical router with a source in that CIDR are rerouted to gateway1, masqueraded to the gateway external IP because `snat` is true, and sent out through `macvlan1`.
 
 For the non-primary CNI example above, create the gateway with the internal subnet explicitly selected and use a policy instead of selectors:
 
@@ -555,7 +555,7 @@ Egress Policies:
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `snat` | `boolean` | Yes | `false` | Whether to SNAT/MASQUERADE the matched source. The default `false` forwards without NAT, so the external network must route that source prefix back. Otherwise `READY` can still be `true` while return traffic fails. | `true` |
 | `ipBlocks` | `string array` | Yes | - | Source CIDRs entering the VPC logical router. | `192.168.0.0/24` |
-| `subnets` | `string array` | Yes | - | VPC subnet names used as traffic sources. The controller matches their CIDRs as sources entering the VPC logical router. | `subnet1` |
+| `subnets` | `string array` | Yes | - | Subnet names. The controller reads each Subnet's current CIDR and adds it to the gateway source address set. Packets that enter this VPC logical router with a source in that CIDR are rerouted to a gateway internal IP. The same policy's `snat` field selects masquerade to the gateway external IP or unchanged forwarding. The Subnet must exist and be validated. | `subnet1` |
 
 Selectors:
 

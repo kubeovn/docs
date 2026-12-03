@@ -976,7 +976,7 @@
 | --- | --- | --- |
 | snat | Boolean | 是否对匹配出向流量做 SNAT/MASQUERADE，默认 false |
 | ipBlocks | []String | 进入该 VPC 逻辑路由器的源 CIDR |
-| subnets | []String | 匹配的子网名称列表 |
+| subnets | []String | 子网名称。控制器读取每个 Subnet 当前的 CIDR，并加入网关源地址集。源地址属于该 CIDR、且进入该 VPC 逻辑路由器的报文会被重定向到网关内部地址。同一条策略的 `snat` 决定转换为网关外部地址，或保持原地址转发。Subnet 必须存在且已完成校验 |
 
 ##### VpcEgressGatewayNodeSelector
 

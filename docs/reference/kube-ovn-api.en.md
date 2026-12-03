@@ -976,7 +976,7 @@ In each CRD definition, the Condition field in Status follows the above format, 
 | --- | --- | --- |
 | snat | Boolean | Whether to apply SNAT/MASQUERADE to matched egress traffic. Defaults to false |
 | ipBlocks | []String | Source CIDRs entering the VPC logical router |
-| subnets | []String | List of subnet names to match |
+| subnets | []String | Subnet names. The controller reads each Subnet's current CIDR and adds it to the gateway source address set. Packets that enter this VPC logical router with a source in that CIDR are rerouted to a gateway internal IP. The same policy's `snat` field selects masquerade to the gateway external IP or unchanged forwarding. The Subnet must exist and be validated |
 
 ##### VpcEgressGatewayNodeSelector
 
