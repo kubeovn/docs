@@ -4,7 +4,7 @@
 
     自定义 VPC 下的子网不支持默认 VPC 下的分布式网关和集中式网关。
 
-    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关，OVN 网关和 Egress Gateway。其中 VPC NAT 网关为 Kube-OVN 最早支持的出网方式，为每个 VPC NAT 网关创建一个多网卡 Pod，一个网卡接入自定义 VPC 网络，另一个网卡通过 Macvlan 接入底层物理网络，通过 Pod 内的 iptables 实现各类出网和入网操作。该方式目前支持最多的功能，被使用的时间也最长，但也存在单点故障和使用复杂的缺点。
+    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关，OVN 网关和 Egress Gateway。其中 VPC NAT 网关为 Kube-OVN 最早支持的出网方式，为每个 VPC NAT 网关创建一个多网卡 Pod，一个网卡接入自定义 VPC 网络，另一个网卡通过附加网络接入外部网络，通过 Pod 内的 iptables 实现各类出网和入网操作。附加网络由 NetworkAttachmentDefinition 和对应子网决定，Macvlan 只是常见示例。该方式目前支持最多的功能，被使用的时间也最长，但也存在单点故障和使用复杂的缺点。
 
     OVN 网关使用了 OVN 内部原生支持的各类 NAT 能力实现出网和入网，可通过硬件加速提升性能，通过 OVN 内置的 BFD 实现故障切换，由于暴露的是 OVN 原生的概念，需要用户对 OVN 的使用较为熟悉。
 
@@ -24,14 +24,14 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 同时 VPC Egress Gateway 具有如下限制：
 
-- 外部网卡通过 Macvlan 接入物理网络。该网络必须允许自定义 MAC，且不能与节点已有地址冲突。网关只处理从该 VPC 内 Pod 发出的出网流量。Pod 从 Underlay 网卡直接访问外部网络时，不会经过这个网关
+- 外部网卡通过附加网络接入外部网络。可以使用 Macvlan、Kube-OVN Underlay 或其他能让外部访问网关地址的 CNI 插件。若插件使用自定义 MAC，底层网络必须允许该 MAC，且地址不能与节点已有地址冲突。网关只处理从该 VPC 内 Pod 发出的出网流量。Pod 从自己的 Underlay 网卡直接出网时，不会经过这个网关
 - Gateway 多实例模式下需要占用多个 Egress IP
 - 目前只支持 SNAT，不支持 EIP 和 DNAT
 - 目前不支持记录源地址转换关系
 
 ## 实现原理
 
-每个 Egress Gateway 由多个多网卡的 Pod 组成，每个 Pod 两块网卡，一个网卡加入虚拟网络用于和 VPC 内地址通信，另一个网卡通过 Macvlan 接入底层物理网络，用于和外部网络通信。虚拟网络流量最终在 Egress Gateway 实例内通过 NAT 访问外部网络。
+每个 Egress Gateway 由多个多网卡的 Pod 组成。一个网卡接入 VPC，另一个网卡通过附加网络接入外部网络。VPC 内的出网流量在网关 Pod 内转换源地址后，从外部网卡发出。
 
 ![](../static/vpc-eg-1.png)
 

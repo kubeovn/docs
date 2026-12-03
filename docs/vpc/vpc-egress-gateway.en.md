@@ -4,7 +4,7 @@
 
     Subnets under custom VPCs do not support distributed gateways and centralized gateways under default VPCs.
 
-    Currently, custom VPCs support three solutions for external network connectivity: VPC NAT Gateway, OVN Gateway, and Egress Gateway. Among them, VPC NAT Gateway is the earliest supported egress method by Kube-OVN, creating a multi-NIC Pod for each VPC NAT Gateway, with one NIC connected to the custom VPC network and another NIC connected to the underlying physical network through Macvlan, implementing various ingress/egress operations through iptables within the Pod. This method currently supports the most features and has been used for the longest time, but it also has the disadvantages of single point of failure and complex usage.
+    Currently, custom VPCs support three solutions for external network connectivity: VPC NAT Gateway, OVN Gateway, and Egress Gateway. Among them, VPC NAT Gateway is the earliest supported egress method by Kube-OVN, creating a multi-NIC Pod for each VPC NAT Gateway, with one NIC connected to the custom VPC network and another NIC connected to the external network through an additional network, implementing various ingress/egress operations through iptables within the Pod. The additional network comes from a NetworkAttachmentDefinition and its subnet. Macvlan is a common example. This method currently supports the most features and has been used for the longest time, but it also has the disadvantages of single point of failure and complex usage.
 
     OVN Gateway uses various NAT capabilities natively supported within OVN to implement ingress/egress, which can improve performance through hardware acceleration and achieve failover through OVN's built-in BFD. Since it exposes OVN's native concepts, users need to be fairly familiar with OVN's application.
 
@@ -24,14 +24,14 @@ For interface metrics, conntrack NAT metrics, and JSON flow logs, refer to [VPC 
 
 At the same time, VPC Egress Gateway has the following limitations:
 
-- Connects the external NIC with Macvlan. The physical network must allow custom MAC addresses and must not overlap existing node addresses. The gateway handles outbound traffic from Pods in the selected VPC. Traffic that leaves directly from an underlay NIC does not pass through this gateway
+- Connects the external NIC through an additional network. Macvlan, Kube-OVN Underlay, or another CNI plugin can be used when the external network can reach the gateway address. If the plugin uses a custom MAC, the underlying network must allow that MAC, and the address must not overlap an existing node address. The gateway handles outbound traffic from Pods in the selected VPC. Traffic that leaves directly from a Pod underlay NIC does not pass through this gateway
 - In multi-instance Gateway mode, multiple Egress IPs are required
 - Currently, only supports SNAT; EIP and DNAT are not supported
 - Currently, recording source address translation relationships is not supported
 
 ## Implementation Details
 
-Each Egress Gateway consists of multiple Pods with multiple network interfaces. Each Pod has two network interfaces: one joins the virtual network for communication within the VPC, and the other connects to the underlying physical network via Macvlan for external network communication. Virtual network traffic ultimately accesses the external network through NAT within the Egress Gateway instances.
+Each Egress Gateway consists of multiple Pods with multiple network interfaces. One interface joins the VPC, and the other joins the external network through an additional network. Outbound traffic from the VPC has its source address translated in the gateway Pod and leaves through the external interface.
 
 ![](../static/vpc-eg-1.png)
 
