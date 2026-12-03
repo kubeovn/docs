@@ -99,6 +99,64 @@ Overlay 和 Underlay 的路径差异会影响以下优化措施：
 
 Underlay 通过直接使用物理网络减少封装路径，适合对延迟和吞吐量敏感且能够接受 Underlay 功能限制的场景。它不支持 Overlay 下的 SNAT/EIP、分布式或集中式网关等部分 L3 功能，选择该模式前需要确认业务依赖。
 
+### 检查 Geneve TX checksum offload
+
+部分 Kube-OVN 版本会在 `kube-ovn-daemon` 启动时对 `genev_sys_6081` 执行 `ethtool -K genev_sys_6081 tx off`，以规避特定网卡或内核的 Geneve checksum offload 兼容问题。关闭该 offload 可能显著降低 Overlay 跨节点，尤其是 TCP 大包流量的吞吐量。
+
+在每个 Overlay 节点上检查 Geneve 和承载隧道的物理网卡设置：
+
+```bash
+ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tx-checksum|tso|gso|gro'
+ethtool -k <tunnel-interface> | grep -E 'tx-checksumming|tx-checksum|tso|gso|gro'
+```
+
+如果当前硬件、内核和 OVS 组合支持 Geneve TX checksum offload，并且测试表明开启后性能更好，可以在节点上恢复：
+
+```bash
+ethtool -K genev_sys_6081 tx on
+ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tx-checksum'
+```
+
+支持 `SET_GENEVE_TX_OFF` 的版本需要同时关闭 Kube-OVN 的启动时设置，否则重启 daemon 或重新创建 Geneve 网卡后可能再次变为 `tx off`：
+
+```bash
+# install.sh
+SET_GENEVE_TX_OFF=false
+
+# classic chart
+func:
+  SET_GENEVE_TX_OFF: false
+
+# v2 chart
+features:
+  SET_GENEVE_TX_OFF: false
+```
+
+修改该参数不会自动恢复已经关闭的网卡 offload。恢复参数后仍需在节点上执行 `ethtool -K genev_sys_6081 tx on`，并在 daemon 重启或节点重启后重新检查。是否启用应通过跨节点 `qperf` 或 `iperf3` 测试确认，不能只依据配置值判断。
+
+### 虚拟机和物理机的 Overlay 性能差异
+
+虚拟机的 Overlay 流量通常还要经过虚拟机内核、virtio、tap 或 vhost、宿主机 OVS 和 Geneve 隧道，额外的虚拟化路径、CPU 调度和队列配置会改变跨节点性能。物理机通常直接经过宿主机内核、OVS 和物理网卡，两类环境需要分别建立基线并调优。
+
+| 检查项 | 物理机 | 虚拟机 |
+| --- | --- | --- |
+| 多队列 | 检查物理网卡的队列数量、RSS 和中断分布。 | 检查 virtio 网卡、tap/vhost 和宿主机物理网卡的多队列是否都启用，队列数与 vCPU 和流量并发度匹配。 |
+| Offload | 检查物理网卡是否支持 Geneve、checksum、TSO/GSO/GRO 等 offload。 | 分别检查虚拟机内网卡、tap/vhost、宿主机物理网卡和 `genev_sys_6081`，避免某一层关闭了必要的 offload。 |
+| CPU 和 NUMA | 将 OVS、网卡中断和网卡所在 NUMA 节点保持合理的 CPU 亲和性。 | 为 vCPU、QEMU emulator 和 vhost 线程预留或绑定 CPU，避免过度超分和跨 NUMA 访问。 |
+| 高速数据面 | 根据网卡能力选择 OVS 硬件卸载、SR-IOV 或 DPDK。 | 可使用 virtio 多队列、vhost-user、DPDK 或 SR-IOV，具体取决于虚拟化平台和网卡支持。 |
+
+可以使用以下命令收集两类环境的关键设置：
+
+```bash
+ethtool -l <physical-interface>
+ethtool -g <physical-interface>
+ethtool -k <physical-interface>
+ethtool -k genev_sys_6081
+ip -details link show genev_sys_6081
+```
+
+虚拟机内还应执行 `ethtool -l <vm-interface>` 和 `ethtool -k <vm-interface>`。启用多队列或 offload 后，需要重新执行跨节点测试，确认吞吐量、延迟和 CPU 消耗均符合业务目标。
+
 ### CPU 性能模式调整
 
 部分环境下 CPU 运行在节能模式，该模式下性能表现将会不稳定，延迟会出现明显增加，建议使用 CPU 的性能模式获得更稳定的性能表现：

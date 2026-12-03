@@ -104,6 +104,64 @@ The differences between the Overlay and Underlay paths affect the following opti
 
 Underlay reduces the encapsulation path by using the physical network directly. It is suitable for latency- and throughput-sensitive workloads that can accept the Underlay feature limitations. Some Overlay L3 features, including SNAT/EIP and distributed or centralized gateways, are unavailable for Underlay subnets, so verify the workload requirements before choosing this mode.
 
+### Check Geneve TX Checksum Offload
+
+Some Kube-OVN versions run `ethtool -K genev_sys_6081 tx off` when `kube-ovn-daemon` starts to work around Geneve checksum offload compatibility issues on specific NIC and kernel combinations. Disabling this offload can significantly reduce Overlay cross-node throughput, especially for large TCP packets.
+
+Check the Geneve interface and the physical interface carrying the tunnel on every Overlay node:
+
+```bash
+ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tx-checksum|tso|gso|gro'
+ethtool -k <tunnel-interface> | grep -E 'tx-checksumming|tx-checksum|tso|gso|gro'
+```
+
+If the hardware, kernel, and OVS combination supports Geneve TX checksum offload and testing shows better performance with it enabled, restore it on the node:
+
+```bash
+ethtool -K genev_sys_6081 tx on
+ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tx-checksum'
+```
+
+On versions that support `SET_GENEVE_TX_OFF`, disable Kube-OVN's startup setting as well. Otherwise a daemon restart or Geneve interface recreation may set the interface back to `tx off`:
+
+```bash
+# install.sh
+SET_GENEVE_TX_OFF=false
+
+# classic chart
+func:
+  SET_GENEVE_TX_OFF: false
+
+# v2 chart
+features:
+  SET_GENEVE_TX_OFF: false
+```
+
+Changing this parameter does not re-enable offload that was already disabled. After changing the parameter, run `ethtool -K genev_sys_6081 tx on` on the node and check it again after daemon or node restarts. Decide whether to enable it with cross-node `qperf` or `iperf3` tests instead of relying on the configuration value alone.
+
+### Overlay Performance Differences between Virtual and Physical Machines
+
+Overlay traffic from a virtual machine commonly traverses the guest kernel, virtio, tap or vhost, host OVS, and the Geneve tunnel. This adds virtualization paths, CPU scheduling, and queue configuration to the datapath. Physical machines usually traverse the host kernel, OVS, and the physical NIC directly. Establish separate baselines and tune the two environments independently.
+
+| Check | Physical machine | Virtual machine |
+| --- | --- | --- |
+| Multiqueue | Check physical NIC queue counts, RSS, and interrupt distribution. | Check multiqueue on the virtio NIC, tap/vhost, and host physical NIC. Match queue counts to vCPUs and traffic concurrency. |
+| Offload | Check whether the physical NIC supports Geneve, checksum, TSO/GSO, and GRO offload. | Check the guest NIC, tap/vhost, host physical NIC, and `genev_sys_6081` separately. Avoid disabling required offloads at one layer. |
+| CPU and NUMA | Keep OVS, NIC interrupts, and the NIC's NUMA node on a suitable CPU set. | Reserve or pin vCPUs, the QEMU emulator, and vhost threads. Avoid excessive overcommit and cross-NUMA access. |
+| Accelerated datapath | Select OVS hardware offload, SR-IOV, or DPDK according to NIC capabilities. | Use virtio multiqueue, vhost-user, DPDK, or SR-IOV according to the virtualization platform and NIC capabilities. |
+
+Use the following commands to collect the relevant settings in both environments:
+
+```bash
+ethtool -l <physical-interface>
+ethtool -g <physical-interface>
+ethtool -k <physical-interface>
+ethtool -k genev_sys_6081
+ip -details link show genev_sys_6081
+```
+
+Run `ethtool -l <vm-interface>` and `ethtool -k <vm-interface>` inside the virtual machine as well. After enabling multiqueue or offload, rerun cross-node tests and compare throughput, latency, and CPU consumption against the baseline.
+
 ### CPU Performance Mode Tuning
 
 In some environments the CPU is running in power saving mode, performance in this mode will be unstable and latency will increase significantly,
