@@ -935,18 +935,18 @@ In each CRD definition, the Condition field in Status follows the above format, 
 | replicas | Int32 | Number of gateway replicas. Defaults to 1 |
 | prefix | String | Optional. Name prefix for the workload. The final name is `<prefix><veg-name>` |
 | image | String | Optional. Image used by the workload. Falls back to the kube-ovn-controller default when unspecified |
-| internalSubnet | String | Optional. Internal subnet. Falls back to the VPC default subnet when unspecified. In non-primary CNI mode, its provider must be `<nad-name>.<nad-namespace>.ovn`, and the referenced NetworkAttachmentDefinition must exist |
-| externalSubnet | String | Required. Name of the external subnet |
+| internalSubnet | String | Subnet used by the gateway Pods inside the VPC. Uses the VPC default subnet when omitted. In non-primary CNI mode, its provider must be `<nad-name>.<nad-namespace>.ovn`, and the referenced NetworkAttachmentDefinition must exist |
+| externalSubnet | String | Subnet that connects the gateway to the external network. The source address seen outside is allocated from this subnet |
 | externalNetworkMode | String | External network mode, `Attachment` (default, uses externalSubnet) or `PrimaryCNI` (uses pod's primary network); immutable after creation |
-| internalIPs | []String | Optional. List of internal IPs (must be no fewer than the replica count; in dual-stack mode, each entry takes the form `v4,v6`) |
-| externalIPs | []String | Optional. List of external IPs (must be no fewer than the replica count; in dual-stack mode, each entry takes the form `v4,v6`) |
+| internalIPs | []String | Addresses used by the gateway Pods inside the VPC. Provide at least as many as the replica count. In dual-stack mode, each entry takes the form `v4,v6` |
+| externalIPs | []String | Source addresses seen by the external network. Provide at least as many as the replica count. In dual-stack mode, each entry takes the form `v4,v6` |
 | internalIPPool | String | Optional. Name of an `IPPool` used to allocate internal addresses. Its subnet must match `internalSubnet`; mutually exclusive with `internalIPs` |
 | externalIPPool | String | Optional. Name of an `IPPool` used to allocate external addresses. Its subnet must match `externalSubnet`; mutually exclusive with `externalIPs` |
-| selectors | []VpcEgressGatewaySelector | Namespace/Pod selectors that pick the traffic sources handled by this gateway. Not supported in non-primary CNI mode; use `policies` instead |
-| trafficPolicy | String | Optional. Traffic policy, `Cluster` (default) or `Local`; only effective for the default VPC |
+| selectors | []VpcEgressGatewaySelector | Pods that leave through this gateway. The outside sees the gateway external IP. An empty selector selects every allocated Pod in the VPC. Use `policies` in non-primary CNI mode |
+| trafficPolicy | String | `Cluster` spreads selected traffic across healthy replicas. `Local` prefers the replica on the Pod's node and applies only to the default VPC |
 | podAntiAffinity | String | Pod anti-affinity mode, `Required` (default, spread across nodes) or `Preferred` (allow co-location) |
-| bfd | VpcEgressGatewayBFDConfig | BFD configuration |
-| policies | []VpcEgressGatewayPolicy | Egress policies. At least one of `policies` or `selectors` is required; either can be used alone |
+| bfd | VpcEgressGatewayBFDConfig | Settings for moving traffic away from a failed gateway replica |
+| policies | []VpcEgressGatewayPolicy | Select outbound traffic by subnet or source address range. At least one of `policies` or `selectors` is required; either can be used alone |
 | nodeSelector | []VpcEgressGatewayNodeSelector | Optional. Node selector for the workload |
 | tolerations | []Toleration | Optional. Standard Kubernetes tolerations |
 | priorityClassName | String | Optional. PriorityClass name applied to the workload pods |
@@ -965,7 +965,7 @@ In each CRD definition, the Condition field in Status follows the above format, 
 
 | Property Name | Type | Description |
 | --- | --- | --- |
-| enabled | Boolean | Whether to enable BFD. Defaults to false. The gateway field is `spec.bfd.enabled`. Enable `spec.bfdPort.enabled` on the VPC. The controller reads VPC `status.bfdPort` |
+| enabled | Boolean | Moves traffic from a failed replica to the remaining replicas. Enable `bfdPort` on the VPC first. The check only watches the gateway replicas. Defaults to false |
 | minRX | Int32 | Minimum BFD receive interval (ms). Defaults to 1000 |
 | minTX | Int32 | Minimum BFD transmit interval (ms). Defaults to 1000 |
 | multiplier | Int32 | BFD detection multiplier. Defaults to 3 |
@@ -974,7 +974,7 @@ In each CRD definition, the Condition field in Status follows the above format, 
 
 | Property Name | Type | Description |
 | --- | --- | --- |
-| snat | Boolean | Whether to apply SNAT/MASQUERADE to matched egress traffic. Defaults to false |
+| snat | Boolean | Whether the outside sees the gateway external IP. `true` shows the gateway external IP. `false` keeps the original Pod IP. Defaults to false |
 | ipBlocks | []String | Source address ranges whose outbound traffic leaves through this gateway. With `snat` set to true, the external network sees the gateway external IP. With `snat` set to false, it still sees the original Pod IP |
 | subnets | []String | Subnet names whose Pods leave through this gateway. The result is the same as writing that subnet's current CIDR in `ipBlocks`. The address seen outside follows this policy's `snat` setting. If the subnet does not exist or is not ready, the gateway does not become ready |
 

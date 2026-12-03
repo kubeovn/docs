@@ -24,7 +24,7 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 同时 VPC Egress Gateway 具有如下限制：
 
-- 外部网卡通过 Macvlan 接入物理网络。该网络必须允许自定义 MAC，且不能与节点已有地址冲突。出口网关匹配进入该 VPC 逻辑路由器的源地址
+- 外部网卡通过 Macvlan 接入物理网络。该网络必须允许自定义 MAC，且不能与节点已有地址冲突。网关只处理从该 VPC 内 Pod 发出的出网流量。Pod 从 Underlay 网卡直接访问外部网络时，不会经过这个网关
 - Gateway 多实例模式下需要占用多个 Egress IP
 - 目前只支持 SNAT，不支持 EIP 和 DNAT
 - 目前不支持记录源地址转换关系
@@ -39,9 +39,9 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 ![](../static/vpc-eg-2.png)
 
-OVN 通过 BFD 协议探测网关副本的内部地址到 VPC BFD Port 的连通性。某个副本失效后，OVN 会把对应下一跳标为不可用。这条会话不经过外部交换机，因此外部网关或交换机中断不会让副本变为 Down。
+BFD 检查每个网关副本是否还能转发流量。某个副本失效后，出网流量改走其余正常副本。这项检查不经过外部交换机，外部交换机或外部网关中断时，流量不会因此切走。
 
-未开启 BFD 且没有可用下一跳时，不会安装 drop 策略。默认 VPC 上未命中的流量仍走优先级 29000 的节点分布式网关，源地址是节点 IP。自定义 VPC 没有这条退路。开启 BFD 后，如果没有可用副本，匹配流量会被优先级 29090 的策略丢弃。
+未开启 BFD 且没有可用副本时，默认 VPC 上已选中的流量仍从节点发出，外部看到节点 IP。自定义 VPC 没有这条退路。开启 BFD 后，如果没有可用副本，已选中的流量会被丢弃。
 
 ![](../static/vpc-eg-3.png)
 
@@ -269,7 +269,7 @@ Routing Policies
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
 ```
 
-> 地址集名称由网关命名空间和名称生成，上面的 `$VEG.<hash>.ipv4` 只表示形式。生效标准是：优先级 29100 策略的下一跳等于 `status.internalIPs`，业务 Pod 出网时外部网卡上的源地址等于 `status.externalIPs`。优先级 29000 仍是默认 VPC 未命中流量的节点出口。
+> 网关生效时，业务 Pod 出网后外部看到的源地址等于 `status.externalIPs`。未选中的默认 VPC 流量仍从节点发出，外部看到节点 IP。
 
 如果您需要开启多副本负载均衡，修改 `.spec.replicas` 即可，示例如下：
 
@@ -320,7 +320,7 @@ spec:
       snat: true
 ```
 
-PrimaryCNI 模式会保留主 CNI 的默认路由以及已有的 NAT 和 raw 表规则。OVN 使用内部 attachment 的 IP 作为重定向下一跳，并将其写入 `status.internalIPs`；主 CNI Pod IP 用作外部地址，并写入 `status.externalIPs`。IPv4 SNAT 或 IPv6 NAT66 只作用于从内部 attachment 进入、经 `eth0` 发出的流量。
+PrimaryCNI 模式使用 Pod 主网卡连接外部网络。`status.externalIPs` 是外部看到的源地址，`status.internalIPs` 是 VPC 内把流量送到网关的地址。只有从内部网卡进入、再从主网卡发出的流量会转换源地址。
 
 当策略中的 `snat` 设置为 `false` 时，外部网络必须配置能够返回 VPC 网段的路由。PrimaryCNI 模式不支持 `externalSubnet`、`externalIPs`、`externalIPPool`、BGP、EVPN、selectors、bandwidth 和 observability 配置。未设置 `externalNetworkMode` 时仍使用默认的 `Attachment` 模式，该模式必须配置 `externalSubnet`。
 
@@ -480,9 +480,9 @@ Session 1
 
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | 是 | `false` | 是否开启 BFD Port。 | `true` |
-| `ip` | `string` | 否 | - | BFD Port 使用的 IP 地址，不可与其它地址冲突。支持 IPv6 及双栈。 | `169.255.255.255` / `fdff::1` / `169.255.255.255,fdff::1` |
-| `nodeSelector` | `object` | 是 | - | 用于选择承载 BFD Port 工作节点的标签选择器。BFD Port 会绑定一个由选择出来的节点组成的 OVN HA Chassis Group，并以 Active/Backup 的模式工作在 Active 节点上。如果未指定 nodeSelector，Kube-OVN 会自动选择至多三个节点。您可以通过 `kubectl ko nbctl list ha_chassis_group` 查看当前所有的 OVN HA Chassis Group 资源。 | - |
+| `enabled` | `boolean` | 是 | `false` | 开启后，网关才能在副本失效时把流量切走。已有 Pod 网段和当前出口不变。 | `true` |
+| `ip` | `string` | 否 | - | 探测使用的地址，不能和集群里已有地址冲突。支持 IPv6 及双栈。 | `169.255.255.255` / `fdff::1` / `169.255.255.255,fdff::1` |
+| `nodeSelector` | `object` | 是 | - | 选择运行探测的节点。同一时间只有一个节点实际探测，其余节点待命。未填写时最多自动选择三个节点。 | - |
 | `nodeSelector.matchLabels` | `dict/map` | 是 | - | 键值对形式的标签选择器。 | - |
 | `nodeSelector.matchExpressions` | `object array` | 是 | - | 表达式形式的标签选择器。 | - |
 
@@ -497,23 +497,23 @@ Spec：
 | `prefix` | `string` | 是 | - | 工作负载 Deployment 名称前缀。不可修改。 | `veg-` |
 | `image` | `string` | 是 | - | 工作负载 Deployment 使用的镜像。 | `docker.io/kubeovn/kube-ovn:v1.14.0-debug` |
 | `externalNetworkMode` | `string` | 是 | `Attachment` | 外部网络模式。`Attachment` 使用 `externalSubnet` 提供外部网络；`PrimaryCNI` 使用 Pod 主 CNI 网卡 `eth0`，并通过 Multus attachment 接入内部 Kube-OVN 网络。 | `PrimaryCNI` |
-| `internalSubnet` | `string` | 是 | VPC 默认子网名称 | 接入 VPC 网络的子网名称。 | `subnet1` |
-| `externalSubnet` | `string` | 否 | - | 接入外部网络的子网名称。 | `ext1` |
+| `internalSubnet` | `string` | 是 | VPC 默认子网名称 | 网关 Pod 在 VPC 内使用的子网。未填写时使用该 VPC 的默认子网。 | `subnet1` |
+| `externalSubnet` | `string` | 否 | - | 网关连接外部网络的子网。外部看到的源地址从这里分配。 | `ext1` |
 | `externalNetworkMode` | `string` | 是 | `Attachment` | 外部网络模式。`Attachment`（默认）使用 externalSubnet 指定的外部网络；`PrimaryCNI` 使用 Pod 主网络作为外部网络。创建后不可修改。PrimaryCNI 模式下不支持 externalIP/externalIPPool/BGP/EVPN/selectors/bandwidth/observability。仅在非主 CNI 模式下可用。 | `PrimaryCNI` |
-| `internalIPs` | `string array` | 是 | - | 接入 VPC 网络使用的 IP 地址，支持 IPv6 及双栈。指定的 IP 数量不得小于副本数。建议将数量设置为 `<replicas> + 1` 以避免某些极端情况下 Pod 无法正常创建的问题。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
-| `externalIPs` | `string array` | 是 | - | 接入外部网络使用的 IP 地址，支持 IPv6 及双栈。指定的 IP 数量不得小于副本数。建议将数量设置为 `<replicas> + 1` 以避免某些极端情况下 Pod 无法正常创建的问题。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `internalIPs` | `string array` | 是 | - | 网关 Pod 在 VPC 内使用的地址，支持 IPv6 及双栈。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `externalIPs` | `string array` | 是 | - | 外部网络看到的源地址，支持 IPv6 及双栈。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
 | `internalIPPool` | `string` | 是 | - | 用于分配内部地址的 `IPPool` 名称。IPPool 子网必须与 `internalSubnet` 匹配，且不能与 `internalIPs` 同时设置。 | `veg-internal` |
 | `externalIPPool` | `string` | 是 | - | 用于分配外部地址的 `IPPool` 名称。IPPool 子网必须与 `externalSubnet` 匹配，且不能与 `externalIPs` 同时设置。 | `veg-external` |
 | `bfd` | `object` | 是 | - | BFD 配置。 | - |
-| `policies` | `object array` | 是 | - | Egress 策略。可单独使用，也可与 `selectors` 同时配置。二者至少配置一项。 | - |
-| `selectors` | `object array` | 是 | - | 通过 Namespace Selector 以及 Pod Selector 选择流量来源。匹配到的 Pod 会做 SNAT/MASQUERADE。可单独使用。不要写入空 selector；空 selector 会选中该 VPC 中所有已分配地址的 Pod 并强制 SNAT。 | - |
+| `policies` | `object array` | 是 | - | 按子网或源地址范围选择要经过这个网关出网的流量。可以单独使用，也可以和 `selectors` 一起使用。二者至少配置一项。 | - |
+| `selectors` | `object array` | 是 | - | 按命名空间和 Pod 标签选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。留空的选择器会选中该 VPC 中所有已分配地址的 Pod。可以单独使用。 | - |
 | `nodeSelector` | `object array` | 是 | - | 工作负载的节点选择器，工作负载（Deployment/Pod）将运行在被选择的节点上。 | - |
-| `trafficPolicy` | `string` | 是 | `Cluster` | 可选值：`Cluster`/`Local`。`Local` 不依赖 BFD，且只对默认 VPC 中能匹配节点本地端口组的源地址生效。自定义 VPC 的 Pod 仍走集群级策略。设置为 `Local` 时，匹配流量优先导向同节点上的实例；该实例故障后再导向其他实例。 | `Local` |
+| `trafficPolicy` | `string` | 是 | `Cluster` | `Cluster` 把选中流量分到所有正常副本。`Local` 优先发给 Pod 所在节点上的副本，该副本不可用时再发给其他副本。`Local` 只对默认 VPC 生效。 | `Local` |
 | `podAntiAffinity` | `string` | 是 | `Required` | Pod 反亲和模式。`Required`（默认）将副本分散到不同节点，确保节点级高可用；`Preferred` 允许副本共存但节点级高可用性降低。从 `Preferred` 改为 `Required` 仅在 Pod 重建后生效。 | `Preferred` |
 | `priorityClassName` | `string` | 是 | - | 工作负载 Pod 的 PriorityClass 名称。不指定时使用集群默认 Pod 优先级。 | `high-priority` |
 | `bandwidth` | `object` | 是 | - | 每个网关副本的入向和出向带宽限制。 | - |
-| `bandwidth.ingress` | `integer 或 string` | 是 | - | 从外部网络进入 VPC 的流量限制。 | `1024` / `1Gi` |
-| `bandwidth.egress` | `integer 或 string` | 是 | - | 从 VPC 发往外部网络的流量限制。 | `1024` / `1Gi` |
+| `bandwidth.ingress` | `integer 或 string` | 是 | - | 从外部网络回到这个网关的流量上限。 | `1024` / `1Gi` |
+| `bandwidth.egress` | `integer 或 string` | 是 | - | 从这个网关发往外部网络的流量上限。 | `1024` / `1Gi` |
 
 ##### 带宽限制
 
@@ -544,7 +544,7 @@ BFD 配置：
 
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | 是 | `false` | 是否开启 BFD。 | `true` |
+| `enabled` | `boolean` | 是 | `false` | 开启后，失效副本上的流量会切到其余副本。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`。使用前先在 VPC 上开启 `bfdPort`。这项检查只看网关副本。 | `true` |
 | `minRX` | `integer/int32` | 是 | `1000` | BFD minRX 值（ms）。 | `500` |
 | `minTX` | `integer/int32` | 是 | `1000` | BFD minTX 值（ms）。 | `500` |
 | `multiplier` | `integer/int32` | 是 | `3` | BFD multiplier 值。 | `1` |
@@ -553,7 +553,7 @@ Egress 策略：
 
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `snat` | `boolean` | 是 | `false` | 是否对匹配的源地址做 SNAT/MASQUERADE。默认 `false` 时，外网必须能把该源网段路由回来，否则 `READY` 仍可为 `true` 但回程失败。 | `true` |
+| `snat` | `boolean` | 是 | `false` | 外部是否看到网关外部地址。为 true 时看到网关外部地址；为 false 时仍看到原来的 Pod 地址，外部网络需要能把回包送到该地址。 | `true` |
 | `ipBlocks` | `string array` | 是 | - | 要经过这个网关访问外部网络的源地址范围。`snat` 为 true 时，外部看到网关外部地址；为 false 时，外部仍看到原来的 Pod 地址。 | `192.168.0.0/24` |
 | `subnets` | `string array` | 是 | - | 要经过这个网关访问外部网络的子网名称。效果与把该子网当前网段写入 `ipBlocks` 相同。外部看到的地址由同一条策略的 `snat` 决定。子网不存在或未就绪时，网关不会就绪。 | `subnet1` |
 
@@ -580,10 +580,10 @@ Status：
 
 | 字段 | 类型 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- |
-| `ready` | `boolean` | Gateway 是否就绪。 | `true` |
+| `ready` | `boolean` | 网关副本已拿到地址并完成协调。业务流量是否经过网关，要看外部看到的源地址是否等于 `externalIPs`。 | `true` |
 | `phase` | `string` | Gateway 处理阶段。 | `Pending` / `Processing` / `Completed` |
-| `internalIPs` | `string array` | 接入 VPC 网络使用的 IP 地址。 | - |
-| `externalIPs` | `string array` | 接入外部网络使用的 IP 地址。 | - |
+| `internalIPs` | `string array` | 网关 Pod 在 VPC 内的地址。选中的出网流量会送到这些地址。 | - |
+| `externalIPs` | `string array` | 外部网络看到的源地址。 | - |
 | `workload` | `object` | 工作负载信息。 | - |
 | `workload.apiVersion` | `string` | 工作负载 API 版本。 | `apps/v1` |
 | `workload.kind` | `string` | 工作负载类型。 | `Deployment` |
