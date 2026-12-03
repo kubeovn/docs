@@ -146,7 +146,7 @@ spec:
         - ovn-default
 ```
 
-上述资源会在 default 命名空间下为 VPC `ovn-cluster` 创建一个名为 gateway1 的单副本 VPC Egress Gateway。`subnets` 里的 `ovn-default` 会解析为该 Subnet 当前的 CIDR，本示例中是 `10.16.0.0/16`。源地址属于该 CIDR、且进入 `ovn-cluster` 逻辑路由器的报文会被重定向到 gateway1，再按 `snat: true` 转换为网关外部地址，从 `macvlan1` 发出。
+上述资源会在 default 命名空间下为 VPC `ovn-cluster` 创建一个名为 gateway1 的单副本 VPC Egress Gateway。`ovn-default` 子网里的 Pod 访问外部网络时会经过 gateway1。因为 `snat` 为 true，外部看到的源地址是网关外部地址，流量从 `macvlan1` 发出。
 
 对于上面的非主 CNI 示例，请显式指定内部子网，并使用策略而不是选择器创建网关：
 
@@ -554,8 +554,8 @@ Egress 策略：
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `snat` | `boolean` | 是 | `false` | 是否对匹配的源地址做 SNAT/MASQUERADE。默认 `false` 时，外网必须能把该源网段路由回来，否则 `READY` 仍可为 `true` 但回程失败。 | `true` |
-| `ipBlocks` | `string array` | 是 | - | 进入该 VPC 逻辑路由器的源 CIDR。 | `192.168.0.0/24` |
-| `subnets` | `string array` | 是 | - | 子网名称。控制器读取每个 Subnet 当前的 CIDR，并加入网关源地址集。源地址属于该 CIDR、且进入该 VPC 逻辑路由器的报文会被重定向到网关内部地址。同一条策略的 `snat` 决定转换为网关外部地址，或保持原地址转发。Subnet 必须存在且已完成校验。 | `subnet1` |
+| `ipBlocks` | `string array` | 是 | - | 要经过这个网关访问外部网络的源地址范围。`snat` 为 true 时，外部看到网关外部地址；为 false 时，外部仍看到原来的 Pod 地址。 | `192.168.0.0/24` |
+| `subnets` | `string array` | 是 | - | 要经过这个网关访问外部网络的子网名称。效果与把该子网当前网段写入 `ipBlocks` 相同。外部看到的地址由同一条策略的 `snat` 决定。子网不存在或未就绪时，网关不会就绪。 | `subnet1` |
 
 Selectors：
 

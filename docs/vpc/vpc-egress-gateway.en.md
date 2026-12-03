@@ -146,7 +146,7 @@ spec:
         - ovn-default
 ```
 
-The resource above creates a single-replica VPC Egress Gateway named gateway1 for VPC `ovn-cluster` in the default namespace. The controller resolves `ovn-default` in `subnets` to that Subnet's current CIDR, which is `10.16.0.0/16` in this example. Packets that enter the `ovn-cluster` logical router with a source in that CIDR are rerouted to gateway1, masqueraded to the gateway external IP because `snat` is true, and sent out through `macvlan1`.
+The resource above creates a single-replica VPC Egress Gateway named gateway1 for VPC `ovn-cluster` in the default namespace. Pods in the `ovn-default` subnet reach the external network through gateway1. Because `snat` is true, the external network sees the gateway external IP, and the traffic leaves through `macvlan1`.
 
 For the non-primary CNI example above, create the gateway with the internal subnet explicitly selected and use a policy instead of selectors:
 
@@ -554,8 +554,8 @@ Egress Policies:
 | Fields | Type | Optional | Default Value | Description | Example |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `snat` | `boolean` | Yes | `false` | Whether to SNAT/MASQUERADE the matched source. The default `false` forwards without NAT, so the external network must route that source prefix back. Otherwise `READY` can still be `true` while return traffic fails. | `true` |
-| `ipBlocks` | `string array` | Yes | - | Source CIDRs entering the VPC logical router. | `192.168.0.0/24` |
-| `subnets` | `string array` | Yes | - | Subnet names. The controller reads each Subnet's current CIDR and adds it to the gateway source address set. Packets that enter this VPC logical router with a source in that CIDR are rerouted to a gateway internal IP. The same policy's `snat` field selects masquerade to the gateway external IP or unchanged forwarding. The Subnet must exist and be validated. | `subnet1` |
+| `ipBlocks` | `string array` | Yes | - | Source address ranges whose outbound traffic leaves through this gateway. With `snat` set to true, the external network sees the gateway external IP. With `snat` set to false, it still sees the original Pod IP. | `192.168.0.0/24` |
+| `subnets` | `string array` | Yes | - | Subnet names whose Pods leave through this gateway. The result is the same as writing that subnet's current CIDR in `ipBlocks`. The address seen outside follows this policy's `snat` setting. If the subnet does not exist or is not ready, the gateway does not become ready. | `subnet1` |
 
 Selectors:
 
