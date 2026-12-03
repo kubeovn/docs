@@ -936,13 +936,13 @@ In each CRD definition, the Condition field in Status follows the above format, 
 | prefix | String | Optional. Name prefix for the workload. The final name is `<prefix><veg-name>` |
 | image | String | Optional. Image used by the workload. Falls back to the kube-ovn-controller default when unspecified |
 | internalSubnet | String | Subnet used by the gateway Pods inside the VPC. Uses the VPC default subnet when omitted. In non-primary CNI mode, its provider must be `<nad-name>.<nad-namespace>.ovn`, and the referenced NetworkAttachmentDefinition must exist |
-| externalSubnet | String | Subnet that connects the gateway to the external network. The source address seen outside is allocated from this subnet |
+| externalSubnet | String | Subnet of the gateway external NIC. Required in `Attachment` mode. When SNAT is enabled, the source address seen outside is allocated from this subnet |
 | externalNetworkMode | String | External network mode, `Attachment` (default, uses externalSubnet) or `PrimaryCNI` (uses pod's primary network); immutable after creation |
 | internalIPs | []String | Addresses used by the gateway Pods inside the VPC. Provide at least as many as the replica count. In dual-stack mode, each entry takes the form `v4,v6` |
-| externalIPs | []String | Source addresses seen by the external network. Provide at least as many as the replica count. In dual-stack mode, each entry takes the form `v4,v6` |
+| externalIPs | []String | Addresses used by the gateway external NIC. Traffic selected by `selectors`, and policies with `snat: true`, is seen outside from these addresses. With `snat: false`, the outside still sees the original Pod address. Provide at least as many as the replica count. In dual-stack mode, each entry takes the form `v4,v6` |
 | internalIPPool | String | Optional. Name of an `IPPool` used to allocate internal addresses. Its subnet must match `internalSubnet`; mutually exclusive with `internalIPs` |
 | externalIPPool | String | Optional. Name of an `IPPool` used to allocate external addresses. Its subnet must match `externalSubnet`; mutually exclusive with `externalIPs` |
-| selectors | []VpcEgressGatewaySelector | Pods that leave through this gateway. The outside sees the gateway external IP. An empty selector selects every allocated Pod in the VPC. Use `policies` in non-primary CNI mode |
+| selectors | []VpcEgressGatewaySelector | Pods that leave through this gateway. The outside sees the gateway external IP. A selector entry with neither `namespaceSelector` nor `podSelector` selects every allocated non-host-network Pod in the VPC. Omitting `selectors` does not select Pods by label. Use `policies` in non-primary CNI mode |
 | trafficPolicy | String | `Cluster` spreads selected traffic across healthy replicas. `Local` prefers the replica on the Pod's node and applies only to the default VPC |
 | podAntiAffinity | String | Pod anti-affinity mode, `Required` (default, spread across nodes) or `Preferred` (allow co-location) |
 | bfd | VpcEgressGatewayBFDConfig | Settings for moving traffic away from a failed gateway replica |

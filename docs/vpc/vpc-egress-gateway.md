@@ -4,16 +4,16 @@
 
     自定义 VPC 下的子网不支持默认 VPC 下的分布式网关和集中式网关。
 
-    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关，OVN 网关和 Egress Gateway。其中 VPC NAT 网关为 Kube-OVN 最早支持的出网方式，为每个 VPC NAT 网关创建一个多网卡 Pod，一个网卡接入自定义 VPC 网络，另一个网卡通过附加网络接入外部网络，通过 Pod 内的 iptables 实现各类出网和入网操作。附加网络由 NetworkAttachmentDefinition 和对应子网决定，Macvlan 只是常见示例。该方式目前支持最多的功能，被使用的时间也最长，但也存在单点故障和使用复杂的缺点。
+    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关、OVN 网关和 Egress Gateway。VPC NAT 网关为每个网关创建一个多网卡 Pod。一个网卡接入自定义 VPC，另一个网卡接入附加网络，Pod 内的 iptables 负责出网和入网。附加网络由 NetworkAttachmentDefinition 和对应子网决定。默认是单副本。`replicas` 大于 1 并开启 BFD 后，失效副本上的流量会切到其余副本。该方式支持的功能最多，使用时间也最长，配置也更复杂。
 
     OVN 网关使用了 OVN 内部原生支持的各类 NAT 能力实现出网和入网，可通过硬件加速提升性能，通过 OVN 内置的 BFD 实现故障切换，由于暴露的是 OVN 原生的概念，需要用户对 OVN 的使用较为熟悉。
 
-    Egress Gateway 是针对 VPC NAT 网关的单点问题的改进，实现了水平扩展和故障快速切换，但是目前只实现了出网能力，没有入网能力。
+    Egress Gateway 支持多副本同时转发和故障切换，目前只做出网，不做入网。
 
 VPC Egress Gateway 用于控制 VPC（包括默认 VPC）内 Pod 使用一组固定地址访问外部网络，并具有以下特点：
 
 - 通过 ECMP 实现 Active-Active 高可用，可实现吞吐量横向扩展
-- 通过 BFD 探测网关副本到 VPC BFD Port 的连通性，并在副本失效后切换。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`，默认 1000/1000/3 约为 4 秒
+- 通过 BFD 在网关副本失效后把流量切到其余副本。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`，默认 1000/1000/3 约为 4 秒。这项检查只看网关副本，外部交换机中断不会因此切换
 - 支持 IPv6 及双栈
 - 可通过 Namespace 选择器和 Pod 选择器实现细粒度路由控制
 - 可通过 Node 选择器，实现 Egress Gateway 灵活调度
@@ -24,18 +24,18 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 同时 VPC Egress Gateway 具有如下限制：
 
-- 外部网卡通过附加网络接入外部网络。可以使用 Macvlan、Kube-OVN Underlay 或其他能让外部访问网关地址的 CNI 插件。若插件使用自定义 MAC，底层网络必须允许该 MAC，且地址不能与节点已有地址冲突。网关只处理从该 VPC 内 Pod 发出的出网流量。Pod 从自己的 Underlay 网卡直接出网时，不会经过这个网关
+- 外部网卡接入附加网络。附加网络由 NetworkAttachmentDefinition 和对应子网决定。若插件使用自定义 MAC，底层网络必须允许该 MAC，且地址不能与节点已有地址冲突。网关只处理从该 VPC 内 Pod 进入 VPC 网络后发出的出网流量。Pod 从自己的附加网卡直接出网时，不会经过这个网关
 - Gateway 多实例模式下需要占用多个 Egress IP
 - 目前只支持 SNAT，不支持 EIP 和 DNAT
-- 目前不支持记录源地址转换关系
+- 网关状态里不保存源地址转换关系。需要查看时，开启可观测性 sidecar 的 conntrack 流日志
 
 ## 实现原理
 
-每个 Egress Gateway 由多个多网卡的 Pod 组成。一个网卡接入 VPC，另一个网卡通过附加网络接入外部网络。VPC 内的出网流量在网关 Pod 内转换源地址后，从外部网卡发出。
+每个 Egress Gateway 由一个或多个多网卡 Pod 组成。一个网卡接入 VPC，另一个网卡接入附加网络。选中的出网流量先送到网关 Pod，再从外部网卡发出。开启 SNAT 时，外部看到网关外部地址；未开启时，外部仍看到原来的 Pod 地址。
 
 ![](../static/vpc-eg-1.png)
 
-每个 Egress Gateway 实例会将自己的地址注册到 OVN 路由表内，当 VPC 内 Pod 需要访问外部网络时，OVN 会使用源地址哈希将流量转发到多个 Egress Gateway 实例地址，从而实现负载均衡，随着 Egress Gateway 实例数量的增加，吞吐量也可以实现横向扩展。
+选中的出网流量会分到多个正常副本上。副本变多时，吞吐量也可以提高。
 
 ![](../static/vpc-eg-2.png)
 
@@ -269,7 +269,7 @@ Routing Policies
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
 ```
 
-> 网关生效时，业务 Pod 出网后外部看到的源地址等于 `status.externalIPs`。未选中的默认 VPC 流量仍从节点发出，外部看到节点 IP。
+> 这个示例里 `snat` 为 true，外部看到的源地址是 `status.externalIPs`。未选中的默认 VPC 流量仍从节点发出，外部看到节点 IP。
 
 如果您需要开启多副本负载均衡，修改 `.spec.replicas` 即可，示例如下：
 
@@ -320,7 +320,7 @@ spec:
       snat: true
 ```
 
-PrimaryCNI 模式使用 Pod 主网卡连接外部网络。`status.externalIPs` 是外部看到的源地址，`status.internalIPs` 是 VPC 内把流量送到网关的地址。只有从内部网卡进入、再从主网卡发出的流量会转换源地址。
+PrimaryCNI 模式使用 Pod 主网卡连接外部网络。`status.internalIPs` 是 VPC 内把流量送到网关的地址，`status.externalIPs` 是网关外部网卡上的地址。开启 SNAT 时，外部看到 `status.externalIPs`。只有从内部网卡进入、再从主网卡发出的流量会经过这个网关。
 
 当策略中的 `snat` 设置为 `false` 时，外部网络必须配置能够返回 VPC 网段的路由。PrimaryCNI 模式不支持 `externalSubnet`、`externalIPs`、`externalIPPool`、BGP、EVPN、selectors、bandwidth 和 observability 配置。未设置 `externalNetworkMode` 时仍使用默认的 `Attachment` 模式，该模式必须配置 `externalSubnet`。
 
@@ -496,17 +496,16 @@ Spec：
 | `replicas` | `integer/int32` | 是 | `1` | 副本数。 | `2` |
 | `prefix` | `string` | 是 | - | 工作负载 Deployment 名称前缀。不可修改。 | `veg-` |
 | `image` | `string` | 是 | - | 工作负载 Deployment 使用的镜像。 | `docker.io/kubeovn/kube-ovn:v1.14.0-debug` |
-| `externalNetworkMode` | `string` | 是 | `Attachment` | 外部网络模式。`Attachment` 使用 `externalSubnet` 提供外部网络；`PrimaryCNI` 使用 Pod 主 CNI 网卡 `eth0`，并通过 Multus attachment 接入内部 Kube-OVN 网络。 | `PrimaryCNI` |
 | `internalSubnet` | `string` | 是 | VPC 默认子网名称 | 网关 Pod 在 VPC 内使用的子网。未填写时使用该 VPC 的默认子网。 | `subnet1` |
-| `externalSubnet` | `string` | 否 | - | 网关连接外部网络的子网。外部看到的源地址从这里分配。 | `ext1` |
+| `externalSubnet` | `string` | 否 | - | 网关外部网卡所在的子网。`Attachment` 模式必填。开启 SNAT 时，外部看到的源地址从这里分配。 | `ext1` |
 | `externalNetworkMode` | `string` | 是 | `Attachment` | 外部网络模式。`Attachment`（默认）使用 externalSubnet 指定的外部网络；`PrimaryCNI` 使用 Pod 主网络作为外部网络。创建后不可修改。PrimaryCNI 模式下不支持 externalIP/externalIPPool/BGP/EVPN/selectors/bandwidth/observability。仅在非主 CNI 模式下可用。 | `PrimaryCNI` |
 | `internalIPs` | `string array` | 是 | - | 网关 Pod 在 VPC 内使用的地址，支持 IPv6 及双栈。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
-| `externalIPs` | `string array` | 是 | - | 外部网络看到的源地址，支持 IPv6 及双栈。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `externalIPs` | `string array` | 是 | - | 网关外部网卡使用的地址，支持 IPv6 及双栈。`selectors` 选中的流量，以及 `snat` 为 true 的策略，出网后外部看到这些地址。`snat` 为 false 时，外部仍看到原来的 Pod 地址。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
 | `internalIPPool` | `string` | 是 | - | 用于分配内部地址的 `IPPool` 名称。IPPool 子网必须与 `internalSubnet` 匹配，且不能与 `internalIPs` 同时设置。 | `veg-internal` |
 | `externalIPPool` | `string` | 是 | - | 用于分配外部地址的 `IPPool` 名称。IPPool 子网必须与 `externalSubnet` 匹配，且不能与 `externalIPs` 同时设置。 | `veg-external` |
 | `bfd` | `object` | 是 | - | BFD 配置。 | - |
 | `policies` | `object array` | 是 | - | 按子网或源地址范围选择要经过这个网关出网的流量。可以单独使用，也可以和 `selectors` 一起使用。二者至少配置一项。 | - |
-| `selectors` | `object array` | 是 | - | 按命名空间和 Pod 标签选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。留空的选择器会选中该 VPC 中所有已分配地址的 Pod。可以单独使用。 | - |
+| `selectors` | `object array` | 是 | - | 按命名空间和 Pod 标签选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。一条选择器不写 `namespaceSelector` 和 `podSelector` 时，会选中该 VPC 中所有已分配地址、且不是主机网络的 Pod。不配置 `selectors` 时，不会按 Pod 标签选中任何 Pod。可以单独使用。 | - |
 | `nodeSelector` | `object array` | 是 | - | 工作负载的节点选择器，工作负载（Deployment/Pod）将运行在被选择的节点上。 | - |
 | `trafficPolicy` | `string` | 是 | `Cluster` | `Cluster` 把选中流量分到所有正常副本。`Local` 优先发给 Pod 所在节点上的副本，该副本不可用时再发给其他副本。`Local` 只对默认 VPC 生效。 | `Local` |
 | `podAntiAffinity` | `string` | 是 | `Required` | Pod 反亲和模式。`Required`（默认）将副本分散到不同节点，确保节点级高可用；`Preferred` 允许副本共存但节点级高可用性降低。从 `Preferred` 改为 `Required` 仅在 Pod 重建后生效。 | `Preferred` |
@@ -580,10 +579,10 @@ Status：
 
 | 字段 | 类型 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- |
-| `ready` | `boolean` | 网关副本已拿到地址并完成协调。业务流量是否经过网关，要看外部看到的源地址是否等于 `externalIPs`。 | `true` |
+| `ready` | `boolean` | 网关副本已拿到地址并完成协调。业务流量是否经过网关，要看选中流量的外部源地址：开启 SNAT 时应等于 `externalIPs`，未开启 SNAT 时仍是原来的 Pod 地址。 | `true` |
 | `phase` | `string` | Gateway 处理阶段。 | `Pending` / `Processing` / `Completed` |
 | `internalIPs` | `string array` | 网关 Pod 在 VPC 内的地址。选中的出网流量会送到这些地址。 | - |
-| `externalIPs` | `string array` | 外部网络看到的源地址。 | - |
+| `externalIPs` | `string array` | 网关外部网卡上的地址。开启 SNAT 时，外部看到这些地址。 | - |
 | `workload` | `object` | 工作负载信息。 | - |
 | `workload.apiVersion` | `string` | 工作负载 API 版本。 | `apps/v1` |
 | `workload.kind` | `string` | 工作负载类型。 | `Deployment` |

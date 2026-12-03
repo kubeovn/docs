@@ -936,13 +936,13 @@
 | prefix | String | 可选，工作负载名称前缀，最终名称为 `<prefix><veg-name>` |
 | image | String | 可选，工作负载使用的镜像，未指定时使用 kube-ovn-controller 默认镜像 |
 | internalSubnet | String | 网关 Pod 在 VPC 内使用的子网，未填写时使用该 VPC 的默认子网。非主 CNI 模式还要求 provider 为 `<nad-name>.<nad-namespace>.ovn`，并且对应的 NetworkAttachmentDefinition 存在 |
-| externalSubnet | String | 网关连接外部网络的子网。外部看到的源地址从这里分配 |
+| externalSubnet | String | 网关外部网卡所在的子网。`Attachment` 模式必填。开启 SNAT 时，外部看到的源地址从这里分配 |
 | externalNetworkMode | String | 外部网络模式，`Attachment`（默认，使用 externalSubnet）或 `PrimaryCNI`（使用 Pod 主网络）；创建后不可修改 |
 | internalIPs | []String | 网关 Pod 在 VPC 内使用的地址。数量不能少于副本数。双栈时每个元素写成 `v4,v6` |
-| externalIPs | []String | 外部网络看到的源地址。数量不能少于副本数。双栈时每个元素写成 `v4,v6` |
+| externalIPs | []String | 网关外部网卡使用的地址。`selectors` 选中的流量，以及 `snat` 为 true 的策略，出网后外部看到这些地址。`snat` 为 false 时，外部仍看到原来的 Pod 地址。数量不能少于副本数。双栈时每个元素写成 `v4,v6` |
 | internalIPPool | String | 可选，用于分配内部地址的 `IPPool` 名称；其子网必须与 `internalSubnet` 匹配，且不能与 `internalIPs` 同时设置 |
 | externalIPPool | String | 可选，用于分配外部地址的 `IPPool` 名称；其子网必须与 `externalSubnet` 匹配，且不能与 `externalIPs` 同时设置 |
-| selectors | []VpcEgressGatewaySelector | 选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。留空的选择器会选中该 VPC 中所有已分配地址的 Pod。非主 CNI 模式请改用 `policies` |
+| selectors | []VpcEgressGatewaySelector | 选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。一条选择器不写 `namespaceSelector` 和 `podSelector` 时，会选中该 VPC 中所有已分配地址、且不是主机网络的 Pod。不配置 `selectors` 时，不会按 Pod 标签选中任何 Pod。非主 CNI 模式请改用 `policies` |
 | trafficPolicy | String | `Cluster` 把选中流量分到所有正常副本。`Local` 优先使用 Pod 所在节点上的副本，只对默认 VPC 生效 |
 | podAntiAffinity | String | Pod 反亲和模式，`Required`（默认，分散到不同节点）或 `Preferred`（允许共存） |
 | bfd | VpcEgressGatewayBFDConfig | 网关副本失效后的切换设置 |
