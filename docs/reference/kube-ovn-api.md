@@ -876,7 +876,7 @@
 
 | 属性名称 | 类型 | 描述 |
 | --- | --- | --- |
-| enabled | Bool | 是否启用 BFD 健康检测，同时要求 VPC 的 spec.bfd.enabled 为 true |
+| enabled | Bool | 是否启用 BFD 健康检测。VPC 侧开启 `spec.bfdPort.enabled` |
 | minRX | Int32 | BFD 最小接收间隔（ms），默认 1000 |
 | minTX | Int32 | BFD 最小发送间隔（ms），默认 1000 |
 | multiplier | Int32 | BFD 检测倍数，默认 3 |
@@ -935,18 +935,18 @@
 | replicas | Int32 | 网关副本数量，默认 1 |
 | prefix | String | 可选，工作负载名称前缀，最终名称为 `<prefix><veg-name>` |
 | image | String | 可选，工作负载使用的镜像，未指定时使用 kube-ovn-controller 默认镜像 |
-| internalSubnet | String | 可选，内部子网，未指定时使用 VPC 默认子网；非主 CNI 模式下 provider 必须为 `<nad-name>.<nad-namespace>.ovn`，且引用的 NetworkAttachmentDefinition 必须存在 |
-| externalSubnet | String | 必填，外部子网名称 |
+| internalSubnet | String | 网关 Pod 在 VPC 内使用的子网，未填写时使用该 VPC 的默认子网。非主 CNI 模式还要求 provider 为 `<nad-name>.<nad-namespace>.ovn`，并且对应的 NetworkAttachmentDefinition 存在 |
+| externalSubnet | String | 网关外部网卡所在的子网。`Attachment` 模式必填。开启 SNAT 时，外部看到的源地址从这里分配 |
 | externalNetworkMode | String | 外部网络模式，`Attachment`（默认，使用 externalSubnet）或 `PrimaryCNI`（使用 Pod 主网络）；创建后不可修改 |
-| internalIPs | []String | 可选，内部 IP 列表（数量不少于副本数；双栈时元素为 `v4,v6` 形式） |
-| externalIPs | []String | 可选，外部 IP 列表（数量不少于副本数；双栈时元素为 `v4,v6` 形式） |
+| internalIPs | []String | 网关 Pod 在 VPC 内使用的地址。数量不能少于副本数。双栈时每个元素写成 `v4,v6` |
+| externalIPs | []String | 网关外部网卡使用的地址。`selectors` 选中的流量，以及 `snat` 为 true 的策略，出网后外部看到这些地址。`snat` 为 false 时，外部仍看到原来的 Pod 地址。数量不能少于副本数。双栈时每个元素写成 `v4,v6` |
 | internalIPPool | String | 可选，用于分配内部地址的 `IPPool` 名称；其子网必须与 `internalSubnet` 匹配，且不能与 `internalIPs` 同时设置 |
 | externalIPPool | String | 可选，用于分配外部地址的 `IPPool` 名称；其子网必须与 `externalSubnet` 匹配，且不能与 `externalIPs` 同时设置 |
-| selectors | []VpcEgressGatewaySelector | 命名空间/Pod 选择器，用于选择由该网关承载的流量来源；非主 CNI 模式下不支持，请改用 `policies` |
-| trafficPolicy | String | 可选，流量策略，`Cluster`（默认）或 `Local`，仅默认 VPC 生效 |
+| selectors | []VpcEgressGatewaySelector | 选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。一条选择器不写 `namespaceSelector` 和 `podSelector` 时，会选中该 VPC 中所有已分配地址、且不是主机网络的 Pod。不配置 `selectors` 时，不会按 Pod 标签选中任何 Pod。非主 CNI 模式请改用 `policies` |
+| trafficPolicy | String | `Cluster` 把选中流量分到所有正常副本。`Local` 优先使用 Pod 所在节点上的副本，只对默认 VPC 生效 |
 | podAntiAffinity | String | Pod 反亲和模式，`Required`（默认，分散到不同节点）或 `Preferred`（允许共存） |
-| bfd | VpcEgressGatewayBFDConfig | BFD 配置 |
-| policies | []VpcEgressGatewayPolicy | 出向策略列表，至少一项 |
+| bfd | VpcEgressGatewayBFDConfig | 网关副本失效后的切换设置 |
+| policies | []VpcEgressGatewayPolicy | 按子网或源地址范围选择要经过这个网关出网的流量。与 `selectors` 至少配置一项，可单独使用 |
 | nodeSelector | []VpcEgressGatewayNodeSelector | 可选，工作负载节点选择器 |
 | tolerations | []Toleration | 可选，标准 Kubernetes 容忍配置 |
 | priorityClassName | String | 可选，工作负载 Pod 的 PriorityClass 名称 |
@@ -965,7 +965,7 @@
 
 | 属性名称 | 类型 | 描述 |
 | --- | --- | --- |
-| enabled | Boolean | 是否启用 BFD（同时要求 VPC 的 `.spec.bfd.enabled=true`），默认 false |
+| enabled | Boolean | 开启后，失效副本上的流量会切到其余副本。使用前先在 VPC 上开启 `bfdPort`。这项检查只看网关副本，默认 false |
 | minRX | Int32 | BFD 最小接收间隔（ms），默认 1000 |
 | minTX | Int32 | BFD 最小发送间隔（ms），默认 1000 |
 | multiplier | Int32 | BFD 检测倍数，默认 3 |
@@ -974,9 +974,9 @@
 
 | 属性名称 | 类型 | 描述 |
 | --- | --- | --- |
-| snat | Boolean | 是否对匹配出向流量做 SNAT/MASQUERADE，默认 false |
-| ipBlocks | []String | 匹配的 CIDR 列表 |
-| subnets | []String | 匹配的子网名称列表 |
+| snat | Boolean | 外部是否看到网关外部地址。为 true 时看到网关外部地址；为 false 时仍看到原来的 Pod 地址，默认 false |
+| ipBlocks | []String | 要经过这个网关访问外部网络的源地址范围。`snat` 为 true 时，外部看到网关外部地址；为 false 时，外部仍看到原来的 Pod 地址 |
+| subnets | []String | 要经过这个网关访问外部网络的子网名称。效果与把该子网当前网段写入 `ipBlocks` 相同。外部看到的地址由同一条策略的 `snat` 决定。子网不存在或未就绪时，网关不会就绪 |
 
 ##### VpcEgressGatewayNodeSelector
 

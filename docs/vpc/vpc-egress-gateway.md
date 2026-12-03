@@ -4,16 +4,16 @@
 
     自定义 VPC 下的子网不支持默认 VPC 下的分布式网关和集中式网关。
 
-    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关，OVN 网关和 Egress Gateway。其中 VPC NAT 网关为 Kube-OVN 最早支持的出网方式，为每个 VPC NAT 网关创建一个多网卡 Pod，一个网卡接入自定义 VPC 网络，另一个网卡通过 Macvlan 接入底层物理网络，通过 Pod 内的 iptables 实现各类出网和入网操作。该方式目前支持最多的功能，被使用的时间也最长，但也存在单点故障和使用复杂的缺点。
+    目前自定义 VPC 支持三种和外网互通的方案：VPC NAT 网关、OVN 网关和 Egress Gateway。VPC NAT 网关为每个网关创建一个多网卡 Pod。一个网卡接入自定义 VPC，另一个网卡接入附加网络，Pod 内的 iptables 负责出网和入网。附加网络由 NetworkAttachmentDefinition 和对应子网决定。默认是单副本。`replicas` 大于 1 并开启 BFD 后，失效副本上的流量会切到其余副本。该方式支持的功能最多，使用时间也最长，配置也更复杂。
 
     OVN 网关使用了 OVN 内部原生支持的各类 NAT 能力实现出网和入网，可通过硬件加速提升性能，通过 OVN 内置的 BFD 实现故障切换，由于暴露的是 OVN 原生的概念，需要用户对 OVN 的使用较为熟悉。
 
-    Egress Gateway 是针对 VPC NAT 网关的单点问题的改进，实现了水平扩展和故障快速切换，但是目前只实现了出网能力，没有入网能力。
+    Egress Gateway 支持多副本同时转发和故障切换，目前只做出网，不做入网。
 
 VPC Egress Gateway 用于控制 VPC（包括默认 VPC）内 Pod 使用一组固定地址访问外部网络，并具有以下特点：
 
 - 通过 ECMP 实现 Active-Active 高可用，可实现吞吐量横向扩展
-- 通过 BFD 实现 <1s 的快速故障切换
+- 通过 BFD 在网关副本失效后把流量切到其余副本。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`，默认 1000/1000/3 约为 4 秒。这项检查只看网关副本，外部交换机中断不会因此切换
 - 支持 IPv6 及双栈
 - 可通过 Namespace 选择器和 Pod 选择器实现细粒度路由控制
 - 可通过 Node 选择器，实现 Egress Gateway 灵活调度
@@ -24,22 +24,24 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 同时 VPC Egress Gateway 具有如下限制：
 
-- 使用 Macvlan 实现底层网络打通，需要底层网络[支持 Underlay](../start/underlay.md#_2)
+- 外部网卡接入附加网络。附加网络由 NetworkAttachmentDefinition 和对应子网决定。若插件使用自定义 MAC，底层网络必须允许该 MAC，且地址不能与节点已有地址冲突。网关只处理从该 VPC 内 Pod 进入 VPC 网络后发出的出网流量。Pod 从自己的附加网卡直接出网时，不会经过这个网关
 - Gateway 多实例模式下需要占用多个 Egress IP
 - 目前只支持 SNAT，不支持 EIP 和 DNAT
-- 目前不支持记录源地址转换关系
+- 网关状态里不保存源地址转换关系。需要查看时，开启可观测性 sidecar 的 conntrack 流日志
 
 ## 实现原理
 
-每个 Egress Gateway 由多个多网卡的 Pod 组成，每个 Pod 两块网卡，一个网卡加入虚拟网络用于和 VPC 内地址通信，另一个网卡通过 Macvlan 接入底层物理网络，用于和外部网络通信。虚拟网络流量最终在 Egress Gateway 实例内通过 NAT 访问外部网络。
+每个 Egress Gateway 由一个或多个多网卡 Pod 组成。一个网卡接入 VPC，另一个网卡接入附加网络。选中的出网流量先送到网关 Pod，再从外部网卡发出。开启 SNAT 时，外部看到网关外部地址；未开启时，外部仍看到原来的 Pod 地址。
 
 ![](../static/vpc-eg-1.png)
 
-每个 Egress Gateway 实例会将自己的地址注册到 OVN 路由表内，当 VPC 内 Pod 需要访问外部网络时，OVN 会使用源地址哈希将流量转发到多个 Egress Gateway 实例地址，从而实现负载均衡，随着 Egress Gateway 实例数量的增加，吞吐量也可以实现横向扩展。
+选中的出网流量会分到多个正常副本上。副本变多时，吞吐量也可以提高。
 
 ![](../static/vpc-eg-2.png)
 
-OVN 通过 BFD 协议对多个 Egress Gateway 实例进行探测，当某个 Egress Gateway 实例故障后，OVN 会将对应路由设置为不可用，从而实现故障的快速恢复。
+BFD 检查每个网关副本是否还能转发流量。某个副本失效后，出网流量改走其余正常副本。这项检查不经过外部交换机，外部交换机或外部网关中断时，流量不会因此切走。
+
+未开启 BFD 且没有可用副本时，默认 VPC 上已选中的流量仍从节点发出，外部看到节点 IP。自定义 VPC 没有这条退路。开启 BFD 后，如果没有可用副本，已选中的流量会被丢弃。
 
 ![](../static/vpc-eg-3.png)
 
@@ -85,6 +87,8 @@ spec:
 ### 创建 NetworkAttachmentDefinition
 
 VPC Egress Gateway 使用多网卡来同时接入 VPC 及外部网络，因此需要先创建 NetworkAttachmentDefinition 用于连接外部网络。使用 `macvlan` 插件并由 Kube-OVN 提供 IPAM 的示例如下：
+
+> `master`、`cidrBlock` 和 `gateway` 必须换成节点上真实存在、且不与 docker0 或其他网段重叠的外部二层网络。示例里的 `eth1` 和 `172.17.0.0/16` 不能直接照抄。
 
 ```yaml
 apiVersion: k8s.cni.cncf.io/v1
@@ -142,7 +146,7 @@ spec:
         - ovn-default
 ```
 
-上述资源会在 default 命名空间下为 VPC `ovn-cluster` 创建一个名为 gateway1 的单副本 VPC Egress Gateway，`ovn-cluster` 下 `ovn-default` 子网（10.16.0.0/16）下的所有 Pod 将通过 `macvlan1` 子网以 SNAT 的方式访问外部网络。
+上述资源会在 default 命名空间下为 VPC `ovn-cluster` 创建一个名为 gateway1 的单副本 VPC Egress Gateway。`ovn-default` 子网里的 Pod 访问外部网络时会经过 gateway1。因为 `snat` 为 true，外部看到的源地址是网关外部地址，流量从 `macvlan1` 发出。
 
 对于上面的非主 CNI 示例，请显式指定内部子网，并使用策略而不是选择器创建网关：
 
@@ -224,8 +228,13 @@ $ kubectl exec gateway1-b9f8b4448-76lhm -c gateway -- iptables -t nat -S
 -P INPUT ACCEPT
 -P OUTPUT ACCEPT
 -P POSTROUTING ACCEPT
--A POSTROUTING -s 10.16.0.0/16 -j MASQUERADE --random-fully
+-A PREROUTING -i eth0 -j MARK --set-xmark 0x4000/0x4000
+-A POSTROUTING -j VEG-MASQUERADE
+-A VEG-MASQUERADE -j MARK --set-xmark 0x0/0xffffffff
+-A VEG-MASQUERADE -j MASQUERADE --random-fully
 ```
+
+> SNAT 规则位于 `VEG-MASQUERADE` 链。`snat: false` 的源地址会在这条链之前插入 `RETURN`。`READY=true` 表示网关副本已经拿到地址并完成协调。
 
 在 Gateway Pod 中抓包验证网络流量：
 
@@ -254,11 +263,13 @@ Routing Policies
      30000                              ip4.dst == 172.18.0.2         reroute                100.64.0.3
      30000                              ip4.dst == 172.18.0.3         reroute                100.64.0.2
      30000                              ip4.dst == 172.18.0.4         reroute                100.64.0.4
-     29100                            ip4.src == 10.16.0.0/16         reroute                10.16.0.12
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12
      29000 ip4.src == $ovn.default.kube.ovn.control.plane_ip4         reroute                100.64.0.2
      29000       ip4.src == $ovn.default.kube.ovn.worker2_ip4         reroute                100.64.0.4
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
 ```
+
+> 这个示例里 `snat` 为 true，外部看到的源地址是 `status.externalIPs`。未选中的默认 VPC 流量仍从节点发出，外部看到节点 IP。
 
 如果您需要开启多副本负载均衡，修改 `.spec.replicas` 即可，示例如下：
 
@@ -268,7 +279,7 @@ vpcegressgateway.kubeovn.io/gateway1 scaled
 
 $ kubectl get veg gateway1
 NAME       VPC           REPLICAS   BFD ENABLED   EXTERNAL SUBNET   PHASE       READY   AGE
-gateway1   ovn-cluster   2          false         macvlan           Completed   true    39m
+gateway1   ovn-cluster   2          false         macvlan1          Completed   true    39m
 
 $ kubectl get pod -l ovn.kubernetes.io/vpc-egress-gateway=gateway1 -o wide
 NAME                       READY   STATUS    RESTARTS   AGE   IP           NODE               NOMINATED NODE   READINESS GATES
@@ -282,7 +293,7 @@ Routing Policies
      30000                              ip4.dst == 172.18.0.2         reroute                100.64.0.3
      30000                              ip4.dst == 172.18.0.3         reroute                100.64.0.2
      30000                              ip4.dst == 172.18.0.4         reroute                100.64.0.4
-     29100                            ip4.src == 10.16.0.0/16         reroute                10.16.0.12, 10.16.0.13
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                10.16.0.12, 10.16.0.13
      29000 ip4.src == $ovn.default.kube.ovn.control.plane_ip4         reroute                100.64.0.2
      29000       ip4.src == $ovn.default.kube.ovn.worker2_ip4         reroute                100.64.0.4
      29000        ip4.src == $ovn.default.kube.ovn.worker_ip4         reroute                100.64.0.3
@@ -309,7 +320,7 @@ spec:
       snat: true
 ```
 
-PrimaryCNI 模式会保留主 CNI 的默认路由以及已有的 NAT 和 raw 表规则。OVN 使用内部 attachment 的 IP 作为重定向下一跳，并将其写入 `status.internalIPs`；主 CNI Pod IP 用作外部地址，并写入 `status.externalIPs`。IPv4 SNAT 或 IPv6 NAT66 只作用于从内部 attachment 进入、经 `eth0` 发出的流量。
+PrimaryCNI 模式使用 Pod 主网卡连接外部网络。`status.internalIPs` 是 VPC 内把流量送到网关的地址，`status.externalIPs` 是网关外部网卡上的地址。开启 SNAT 时，外部看到 `status.externalIPs`。只有从内部网卡进入、再从主网卡发出的流量会经过这个网关。
 
 当策略中的 `snat` 设置为 `false` 时，外部网络必须配置能够返回 VPC 网段的路由。PrimaryCNI 模式不支持 `externalSubnet`、`externalIPs`、`externalIPPool`、BGP、EVPN、selectors、bandwidth 和 observability 配置。未设置 `externalNetworkMode` 时仍使用默认的 `Attachment` 模式，该模式必须配置 `externalSubnet`。
 
@@ -338,6 +349,8 @@ spec:
     - matchLabels:
         kubernetes.io/hostname: kube-ovn-worker
 ```
+
+> `podAntiAffinity` 默认是 `Required`。上面的选择器只允许一个节点，第二个副本会一直 Pending。多副本要么选择至少 `replicas` 个节点，要么把 `podAntiAffinity` 改为 `Preferred`。
 
 除了直接填写 IP 地址外，也可以通过 `internalIPPool` 和
 `externalIPPool` 引用命名的 `IPPool` 资源。IPPool 的子网必须分别与
@@ -399,7 +412,7 @@ spec:
   vpc: vpc1
   replicas: 2
   internalSubnet: subnet1
-  externalSubnet: macvlan
+  externalSubnet: macvlan1
   bfd:
     enabled: true
   policies:
@@ -413,7 +426,7 @@ spec:
 ```shell
 $ kubectl get veg gateway2 -o wide
 NAME       VPC    REPLICAS   BFD ENABLED   EXTERNAL SUBNET   PHASE       READY   INTERNAL IPS                    EXTERNAL IPS                    WORKING NODES                            AGE
-gateway2   vpc1   2          true          macvlan           Completed   true    ["192.168.0.2","192.168.0.3"]   ["172.17.0.13","172.17.0.14"]   ["kube-ovn-worker","kube-ovn-worker2"]   58s
+gateway2   vpc1   2          true          macvlan1          Completed   true    ["192.168.0.2","192.168.0.3"]   ["172.17.0.13","172.17.0.14"]   ["kube-ovn-worker","kube-ovn-worker2"]   58s
 
 $ kubectl get pod -l ovn.kubernetes.io/vpc-egress-gateway=gateway2 -o wide
 NAME                       READY   STATUS    RESTARTS   AGE     IP            NODE               NOMINATED NODE   READINESS GATES
@@ -422,8 +435,8 @@ gateway2-fcc6b8b87-wmww6   1/1     Running   0          2m18s   192.168.0.2   ku
 
 $ kubectl ko nbctl lr-policy-list vpc1
 Routing Policies
-     29100                       ip4.src == 192.168.0.0/24         reroute                192.168.0.2, 192.168.0.3
-     29090                       ip4.src == 192.168.0.0/24            drop
+     29100                        ip4.src == $VEG.<hash>.ipv4         reroute                192.168.0.2, 192.168.0.3
+     29090                        ip4.src == $VEG.<hash>.ipv4            drop
 
 $ kubectl ko nbctl list bfd
 _uuid               : 223ede10-9169-4c7d-9524-a546e24bfab5
@@ -467,9 +480,9 @@ Session 1
 
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | 是 | `false` | 是否开启 BFD Port。 | `true` |
-| `ip` | `string` | 否 | - | BFD Port 使用的 IP 地址，不可与其它地址冲突。支持 IPv6 及双栈。 | `169.255.255.255` / `fdff::1` / `169.255.255.255,fdff::1` |
-| `nodeSelector` | `object` | 是 | - | 用于选择承载 BFD Port 工作节点的标签选择器。BFD Port 会绑定一个由选择出来的节点组成的 OVN HA Chassis Group，并以 Active/Backup 的模式工作在 Active 节点上。如果未指定 nodeSelector，Kube-OVN 会自动选择至多三个节点。您可以通过 `kubectl ko nbctl list ha_chassis_group` 查看当前所有的 OVN HA Chassis Group 资源。 | - |
+| `enabled` | `boolean` | 是 | `false` | 开启后，网关才能在副本失效时把流量切走。已有 Pod 网段和当前出口不变。 | `true` |
+| `ip` | `string` | 否 | - | 探测使用的地址，不能和集群里已有地址冲突。支持 IPv6 及双栈。 | `169.255.255.255` / `fdff::1` / `169.255.255.255,fdff::1` |
+| `nodeSelector` | `object` | 是 | - | 选择运行探测的节点。同一时间只有一个节点实际探测，其余节点待命。未填写时最多自动选择三个节点。 | - |
 | `nodeSelector.matchLabels` | `dict/map` | 是 | - | 键值对形式的标签选择器。 | - |
 | `nodeSelector.matchExpressions` | `object array` | 是 | - | 表达式形式的标签选择器。 | - |
 
@@ -483,24 +496,23 @@ Spec：
 | `replicas` | `integer/int32` | 是 | `1` | 副本数。 | `2` |
 | `prefix` | `string` | 是 | - | 工作负载 Deployment 名称前缀。不可修改。 | `veg-` |
 | `image` | `string` | 是 | - | 工作负载 Deployment 使用的镜像。 | `docker.io/kubeovn/kube-ovn:v1.14.0-debug` |
-| `externalNetworkMode` | `string` | 是 | `Attachment` | 外部网络模式。`Attachment` 使用 `externalSubnet` 提供外部网络；`PrimaryCNI` 使用 Pod 主 CNI 网卡 `eth0`，并通过 Multus attachment 接入内部 Kube-OVN 网络。 | `PrimaryCNI` |
-| `internalSubnet` | `string` | 是 | VPC 默认子网名称 | 接入 VPC 网络的子网名称。 | `subnet1` |
-| `externalSubnet` | `string` | 否 | - | 接入外部网络的子网名称。 | `ext1` |
+| `internalSubnet` | `string` | 是 | VPC 默认子网名称 | 网关 Pod 在 VPC 内使用的子网。未填写时使用该 VPC 的默认子网。 | `subnet1` |
+| `externalSubnet` | `string` | 否 | - | 网关外部网卡所在的子网。`Attachment` 模式必填。开启 SNAT 时，外部看到的源地址从这里分配。 | `ext1` |
 | `externalNetworkMode` | `string` | 是 | `Attachment` | 外部网络模式。`Attachment`（默认）使用 externalSubnet 指定的外部网络；`PrimaryCNI` 使用 Pod 主网络作为外部网络。创建后不可修改。PrimaryCNI 模式下不支持 externalIP/externalIPPool/BGP/EVPN/selectors/bandwidth/observability。仅在非主 CNI 模式下可用。 | `PrimaryCNI` |
-| `internalIPs` | `string array` | 是 | - | 接入 VPC 网络使用的 IP 地址，支持 IPv6 及双栈。指定的 IP 数量不得小于副本数。建议将数量设置为 `<replicas> + 1` 以避免某些极端情况下 Pod 无法正常创建的问题。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
-| `externalIPs` | `string array` | 是 | - | 接入外部网络使用的 IP 地址，支持 IPv6 及双栈。指定的 IP 数量不得小于副本数。建议将数量设置为 `<replicas> + 1` 以避免某些极端情况下 Pod 无法正常创建的问题。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `internalIPs` | `string array` | 是 | - | 网关 Pod 在 VPC 内使用的地址，支持 IPv6 及双栈。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
+| `externalIPs` | `string array` | 是 | - | 网关外部网卡使用的地址，支持 IPv6 及双栈。`selectors` 选中的流量，以及 `snat` 为 true 的策略，出网后外部看到这些地址。`snat` 为 false 时，外部仍看到原来的 Pod 地址。数量不能少于副本数。建议准备 `<replicas> + 1` 个，避免副本重建时暂时没有可用地址。 | `10.16.0.101` / `fd00::11` / `10.16.0.101,fd00::11` |
 | `internalIPPool` | `string` | 是 | - | 用于分配内部地址的 `IPPool` 名称。IPPool 子网必须与 `internalSubnet` 匹配，且不能与 `internalIPs` 同时设置。 | `veg-internal` |
 | `externalIPPool` | `string` | 是 | - | 用于分配外部地址的 `IPPool` 名称。IPPool 子网必须与 `externalSubnet` 匹配，且不能与 `externalIPs` 同时设置。 | `veg-external` |
 | `bfd` | `object` | 是 | - | BFD 配置。 | - |
-| `policies` | `object array` | 是 | - | Egress 策略。可与 `selectors` 同时配置。 | - |
-| `selectors` | `object array` | 是 | - | 通过 Namespace Selector 以及 Pod Selector 配置 Egress 策略。匹配到的 Pod 将开启 SNAT/MASQUERADE。可与 `policies` 同时配置。 | - |
+| `policies` | `object array` | 是 | - | 按子网或源地址范围选择要经过这个网关出网的流量。可以单独使用，也可以和 `selectors` 一起使用。二者至少配置一项。 | - |
+| `selectors` | `object array` | 是 | - | 按命名空间和 Pod 标签选择要经过这个网关出网的 Pod。选中的 Pod 出网时，外部看到网关外部地址。一条选择器不写 `namespaceSelector` 和 `podSelector` 时，会选中该 VPC 中所有已分配地址、且不是主机网络的 Pod。不配置 `selectors` 时，不会按 Pod 标签选中任何 Pod。可以单独使用。 | - |
 | `nodeSelector` | `object array` | 是 | - | 工作负载的节点选择器，工作负载（Deployment/Pod）将运行在被选择的节点上。 | - |
-| `trafficPolicy` | `string` | 是 | `Cluster` | 可选值：`Cluster`/`Local`。**仅开启 BFD 时生效**。 设置为 `Local` 时，Egress 流量将优先导向同节点上的 VPC Egress Gateway 实例。若同节点上的 VPC Egress Gateway 实例出现故障，Egress 流量将导向其它实例。 | `Local` |
+| `trafficPolicy` | `string` | 是 | `Cluster` | `Cluster` 把选中流量分到所有正常副本。`Local` 优先发给 Pod 所在节点上的副本，该副本不可用时再发给其他副本。`Local` 只对默认 VPC 生效。 | `Local` |
 | `podAntiAffinity` | `string` | 是 | `Required` | Pod 反亲和模式。`Required`（默认）将副本分散到不同节点，确保节点级高可用；`Preferred` 允许副本共存但节点级高可用性降低。从 `Preferred` 改为 `Required` 仅在 Pod 重建后生效。 | `Preferred` |
 | `priorityClassName` | `string` | 是 | - | 工作负载 Pod 的 PriorityClass 名称。不指定时使用集群默认 Pod 优先级。 | `high-priority` |
 | `bandwidth` | `object` | 是 | - | 每个网关副本的入向和出向带宽限制。 | - |
-| `bandwidth.ingress` | `integer 或 string` | 是 | - | 从外部网络进入 VPC 的流量限制。 | `1024` / `1Gi` |
-| `bandwidth.egress` | `integer 或 string` | 是 | - | 从 VPC 发往外部网络的流量限制。 | `1024` / `1Gi` |
+| `bandwidth.ingress` | `integer 或 string` | 是 | - | 从外部网络回到这个网关的流量上限。 | `1024` / `1Gi` |
+| `bandwidth.egress` | `integer 或 string` | 是 | - | 从这个网关发往外部网络的流量上限。 | `1024` / `1Gi` |
 
 ##### 带宽限制
 
@@ -531,7 +543,7 @@ BFD 配置：
 
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | 是 | `false` | 是否开启 BFD。 | `true` |
+| `enabled` | `boolean` | 是 | `false` | 开启后，失效副本上的流量会切到其余副本。检测时间约为 `(multiplier + 1) * max(minRX, minTX)`。使用前先在 VPC 上开启 `bfdPort`。这项检查只看网关副本。 | `true` |
 | `minRX` | `integer/int32` | 是 | `1000` | BFD minRX 值（ms）。 | `500` |
 | `minTX` | `integer/int32` | 是 | `1000` | BFD minTX 值（ms）。 | `500` |
 | `multiplier` | `integer/int32` | 是 | `3` | BFD multiplier 值。 | `1` |
@@ -540,9 +552,9 @@ Egress 策略：
 
 | 字段 | 类型 | 可选 | 默认值 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `snat` | `boolean` | 是 | `false` | 是否开启 SNAT/MASQUERADE。 | `true` |
-| `ipBlocks` | `string array` | 是 | - | 应用于此 Gateway 的 IP 范围段。支持 IPv6。 | `192.168.0.1` / `192.168.0.0/24` |
-| `subnets` | `string array` | 是 | - | 应用于此 Gateway 的 VPC 子网名称。支持 IPv6 子网及双栈子网。 | `subnet1` |
+| `snat` | `boolean` | 是 | `false` | 外部是否看到网关外部地址。为 true 时看到网关外部地址；为 false 时仍看到原来的 Pod 地址，外部网络需要能把回包送到该地址。 | `true` |
+| `ipBlocks` | `string array` | 是 | - | 要经过这个网关访问外部网络的源地址范围。`snat` 为 true 时，外部看到网关外部地址；为 false 时，外部仍看到原来的 Pod 地址。 | `192.168.0.0/24` |
+| `subnets` | `string array` | 是 | - | 要经过这个网关访问外部网络的子网名称。效果与把该子网当前网段写入 `ipBlocks` 相同。外部看到的地址由同一条策略的 `snat` 决定。子网不存在或未就绪时，网关不会就绪。 | `subnet1` |
 
 Selectors：
 
@@ -567,10 +579,10 @@ Status：
 
 | 字段 | 类型 | 说明 | 示例 |
 | :--- | :--- | :--- | :--- |
-| `ready` | `boolean` | Gateway 是否就绪。 | `true` |
+| `ready` | `boolean` | 网关副本已拿到地址并完成协调。业务流量是否经过网关，要看选中流量的外部源地址：开启 SNAT 时应等于 `externalIPs`，未开启 SNAT 时仍是原来的 Pod 地址。 | `true` |
 | `phase` | `string` | Gateway 处理阶段。 | `Pending` / `Processing` / `Completed` |
-| `internalIPs` | `string array` | 接入 VPC 网络使用的 IP 地址。 | - |
-| `externalIPs` | `string array` | 接入外部网络使用的 IP 地址。 | - |
+| `internalIPs` | `string array` | 网关 Pod 在 VPC 内的地址。选中的出网流量会送到这些地址。 | - |
+| `externalIPs` | `string array` | 网关外部网卡上的地址。开启 SNAT 时，外部看到这些地址。 | - |
 | `workload` | `object` | 工作负载信息。 | - |
 | `workload.apiVersion` | `string` | 工作负载 API 版本。 | `apps/v1` |
 | `workload.kind` | `string` | 工作负载类型。 | `Deployment` |
