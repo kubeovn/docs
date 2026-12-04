@@ -99,6 +99,12 @@ Overlay 和 Underlay 的路径差异会影响以下优化措施：
 
 Underlay 通过直接使用物理网络减少封装路径，适合对延迟和吞吐量敏感且能够接受 Underlay 功能限制的场景。它不支持 Overlay 下的 SNAT/EIP、分布式或集中式网关等部分 L3 功能，选择该模式前需要确认业务依赖。
 
+### 检查和自定义 Overlay MTU
+
+默认情况下，Kube-OVN 会根据承载隧道的节点网卡 MTU 和 Overlay 隧道类型自动计算 Pod MTU，通常不需要手动设置。只有在实际网络路径或业务需求要求覆盖默认值时，才需要自定义 MTU，并保留 Geneve 或 Vxlan 封装以及隧道 IP 版本对应的开销。
+
+调整全局或 Subnet MTU 后，需要重建受影响的 Pod，使 Pod 网卡、`ovn0`、OVS 和节点隧道路径使用兼容的 MTU。应通过跨节点测试确认调整后的吞吐量、延迟和分片情况。
+
 ### 检查 Geneve TX checksum offload
 
 部分 Kube-OVN 版本会在 `kube-ovn-daemon` 启动时对 `genev_sys_6081` 执行 `ethtool -K genev_sys_6081 tx off`，以规避特定网卡或内核的 Geneve checksum offload 兼容问题。关闭该 offload 可能显著降低 Overlay 跨节点，尤其是 TCP 大包流量的吞吐量。
@@ -134,16 +140,26 @@ features:
 
 修改该参数不会自动恢复已经关闭的网卡 offload。恢复参数后仍需在节点上执行 `ethtool -K genev_sys_6081 tx on`，并在 daemon 重启或节点重启后重新检查。是否启用应通过跨节点 `qperf` 或 `iperf3` 测试确认，不能只依据配置值判断。
 
-### 虚拟机和物理机的 Overlay 性能差异
+### 节点和虚拟机的 Overlay 性能路径
 
-虚拟机的 Overlay 流量通常还要经过虚拟机内核、virtio、tap 或 vhost、宿主机 OVS 和 Geneve 隧道，额外的虚拟化路径、CPU 调度和队列配置会改变跨节点性能。物理机通常直接经过宿主机内核、OVS 和物理网卡，两类环境需要分别建立基线并调优。
+每个 Kube-OVN 节点都会使用 OVS 作为数据面的一部分。普通 Pod 通常经过 veth pair、OVS 端口和 Geneve 隧道，Kube-OVN 不会为普通 Pod 创建 tap 或 vhost 接口。KubeVirt 虚拟机根据所选网络绑定和虚拟化配置，可能增加 Guest virtio 网卡以及 tap 或 vhost 路径。
 
-| 检查项 | 物理机 | 虚拟机 |
-| --- | --- | --- |
-| 多队列 | 检查物理网卡的队列数量、RSS 和中断分布。 | 检查 virtio 网卡、tap/vhost 和宿主机物理网卡的多队列是否都启用，队列数与 vCPU 和流量并发度匹配。 |
-| Offload | 检查物理网卡是否支持 Geneve、checksum、TSO/GSO/GRO 等 offload。 | 分别检查虚拟机内网卡、tap/vhost、宿主机物理网卡和 `genev_sys_6081`，避免某一层关闭了必要的 offload。 |
-| CPU 和 NUMA | 将 OVS、网卡中断和网卡所在 NUMA 节点保持合理的 CPU 亲和性。 | 为 vCPU、QEMU emulator 和 vhost 线程预留或绑定 CPU，避免过度超分和跨 NUMA 访问。 |
-| 高速数据面 | 根据网卡能力选择 OVS 硬件卸载、SR-IOV 或 DPDK。 | 可使用 virtio 多队列、vhost-user、DPDK 或 SR-IOV，具体取决于虚拟化平台和网卡支持。 |
+承载 Kubernetes 流量的节点网卡，在裸金属节点上可能是物理网卡，在虚拟化节点上可能是虚拟网卡。这里不假设具体的虚拟化平台，应分别为节点路径和 Guest VM 路径建立基线。
+
+#### 节点和 OVS 检查
+
+- 检查节点网卡的队列数量、RSS、Ring、中断绑定，以及 checksum、TSO、GSO、GRO 和 Geneve offload。
+- 分别检查 OVS、`genev_sys_6081` 和节点网卡。某个接口的设置不能代表其他接口的实际状态。
+- 将 OVS、网卡中断和网卡所在 NUMA 节点保持合理的 CPU 亲和性。虚拟化节点还需要检查虚拟化平台或云平台对节点虚拟网卡的网络配置。
+- 当节点网卡、内核、虚拟化平台和 Kube-OVN 版本支持时，可使用 OVS 硬件卸载或 SR-IOV。
+
+#### Guest VM 检查
+
+- 在虚拟机内使用 `ethtool -l <vm-interface>` 和 `ethtool -k <vm-interface>` 检查 Guest 网卡。
+- 当虚拟机有足够的 vCPU 和并行流量时启用 virtio 多队列。队列数量应匹配 vCPU 和流量并发度，不要直接设置为最大值。
+- 保持 Guest 网卡、虚拟化路径、节点网卡和 `genev_sys_6081` 的 checksum、TSO、GSO 和 GRO offload 配置一致。
+- 在虚拟化平台支持时，为 vCPU、QEMU emulator 和 vhost 线程预留或绑定 CPU，使其靠近节点网卡所在 NUMA 节点，并避免过度超分。
+- 只有在虚拟化平台和网卡支持相应模式时，才考虑 vhost-user、DPDK 或 SR-IOV，并与普通 virtio 路径进行对比测试。
 
 可以使用以下命令收集两类环境的关键设置：
 
@@ -155,7 +171,7 @@ ethtool -k genev_sys_6081
 ip -details link show genev_sys_6081
 ```
 
-虚拟机内还应执行 `ethtool -l <vm-interface>` 和 `ethtool -k <vm-interface>`。启用多队列或 offload 后，需要重新执行跨节点测试，确认吞吐量、延迟和 CPU 消耗均符合业务目标。
+虚拟机内还应执行 Guest 网卡检查命令。启用多队列或 offload 后，需要重新执行跨节点测试，对比 Guest VM、节点和节点网卡的吞吐量、延迟和 CPU 消耗。
 
 ### CPU 性能模式调整
 
