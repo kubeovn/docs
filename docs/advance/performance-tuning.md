@@ -84,6 +84,95 @@
 
 这里介绍的优化方法和软硬件环境以及所需要的功能相关，请仔细了解优化的前提条件再进行尝试。
 
+### Overlay 和 Underlay 的适用范围
+
+CPU 性能模式、网卡硬件队列、`tuned`、中断绑定、FastPath 和 OVS 内核模块优化属于主机或 OVS 数据面的通用优化，Overlay 和 Underlay 均可评估使用。实际效果需要在目标网络模式和业务流量下分别测试。
+
+Overlay 和 Underlay 的路径差异会影响以下优化措施：
+
+| 优化措施 | Overlay | Underlay |
+| --- | --- | --- |
+| 关闭 OVN LB | 在不需要 OVN Service 转发时，可以使用 `kube-proxy` 替代，以减少 Pod-to-Pod 流量的开销。 | `kube-proxy` 无法使用 iptables 或 ipvs 控制容器网络流量。只有确认不需要 Service 功能时，才可以关闭 OVN LB。 |
+| 跳过 conntrack | 可针对不需要 Service 或 NetworkPolicy 处理的目标网段配置。 | 同样可以配置，但需要根据 Underlay 的实际流量路径确认目标网段不需要这些功能。 |
+| STT 隧道 | 可用于改善 Overlay 中 TCP 大包吞吐量，但需要自行编译 OVS 内核模块，且上游 OVS 3.6 已移除支持。 | 不适用，Underlay 不使用 Overlay 隧道。 |
+| MTU 和隧道 offload | 需要考虑 Geneve、Vxlan 或 STT 的封装开销，以及网卡对隧道的 offload 支持。 | 通常使用物理网络的 MTU，不涉及 Overlay 隧道封装。 |
+
+Underlay 通过直接使用物理网络减少封装路径，适合对延迟和吞吐量敏感且能够接受 Underlay 功能限制的场景。它不支持 Overlay 下的 SNAT/EIP、分布式或集中式网关等部分 L3 功能，选择该模式前需要确认业务依赖。
+
+### 检查和自定义 Overlay MTU
+
+默认情况下，Kube-OVN 会根据承载隧道的节点网卡 MTU 和 Overlay 隧道类型自动计算 Pod MTU，通常不需要手动设置。只有在实际网络路径或业务需求要求覆盖默认值时，才需要自定义 MTU，并保留 Geneve 或 Vxlan 封装以及隧道 IP 版本对应的开销。
+
+调整全局或 Subnet MTU 后，需要重建受影响的 Pod，使 Pod 网卡、`ovn0`、OVS 和节点隧道路径使用兼容的 MTU。应通过跨节点测试确认调整后的吞吐量、延迟和分片情况。
+
+### 检查 Geneve TX checksum offload
+
+部分 Kube-OVN 版本会在 `kube-ovn-daemon` 启动时对 `genev_sys_6081` 执行 `ethtool -K genev_sys_6081 tx off`，以规避特定网卡或内核的 Geneve checksum offload 兼容问题。关闭该 offload 可能显著降低 Overlay 跨节点，尤其是 TCP 大包流量的吞吐量。
+
+在每个 Overlay 节点上检查 Geneve 和承载隧道的物理网卡设置：
+
+```bash
+ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tx-checksum|tso|gso|gro'
+ethtool -k <tunnel-interface> | grep -E 'tx-checksumming|tx-checksum|tso|gso|gro'
+```
+
+如果当前硬件、内核和 OVS 组合支持 Geneve TX checksum offload，并且测试表明开启后性能更好，可以在节点上恢复：
+
+```bash
+ethtool -K genev_sys_6081 tx on
+ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tx-checksum'
+```
+
+支持 `SET_GENEVE_TX_OFF` 的版本需要同时关闭 Kube-OVN 的启动时设置，否则重启 daemon 或重新创建 Geneve 网卡后可能再次变为 `tx off`：
+
+```bash
+# install.sh
+SET_GENEVE_TX_OFF=false
+
+# classic chart
+func:
+  SET_GENEVE_TX_OFF: false
+
+# v2 chart
+features:
+  SET_GENEVE_TX_OFF: false
+```
+
+修改该参数不会自动恢复已经关闭的网卡 offload。恢复参数后仍需在节点上执行 `ethtool -K genev_sys_6081 tx on`，并在 daemon 重启或节点重启后重新检查。是否启用应通过跨节点 `qperf` 或 `iperf3` 测试确认，不能只依据配置值判断。
+
+### 节点和虚拟机的 Overlay 性能路径
+
+每个 Kube-OVN 节点都会使用 OVS 作为数据面的一部分。普通 Pod 通常经过 veth pair、OVS 端口和 Geneve 隧道，Kube-OVN 不会为普通 Pod 创建 tap 或 vhost 接口。KubeVirt 虚拟机根据所选网络绑定和虚拟化配置，可能增加 Guest virtio 网卡以及 tap 或 vhost 路径。
+
+承载 Kubernetes 流量的节点网卡，在裸金属节点上可能是物理网卡，在虚拟化节点上可能是虚拟网卡。这里不假设具体的虚拟化平台，应分别为节点路径和 Guest VM 路径建立基线。
+
+#### 节点和 OVS 检查
+
+- 检查节点网卡的队列数量、RSS、Ring、中断绑定，以及 checksum、TSO、GSO、GRO 和 Geneve offload。
+- 分别检查 OVS、`genev_sys_6081` 和节点网卡。某个接口的设置不能代表其他接口的实际状态。
+- 将 OVS、网卡中断和网卡所在 NUMA 节点保持合理的 CPU 亲和性。虚拟化节点还需要检查虚拟化平台或云平台对节点虚拟网卡的网络配置。
+- 当节点网卡、内核、虚拟化平台和 Kube-OVN 版本支持时，可使用 OVS 硬件卸载或 SR-IOV。
+
+#### Guest VM 检查
+
+- 在虚拟机内使用 `ethtool -l <vm-interface>` 和 `ethtool -k <vm-interface>` 检查 Guest 网卡。
+- 当虚拟机有足够的 vCPU 和并行流量时启用 virtio 多队列。队列数量应匹配 vCPU 和流量并发度，不要直接设置为最大值。
+- 保持 Guest 网卡、虚拟化路径、节点网卡和 `genev_sys_6081` 的 checksum、TSO、GSO 和 GRO offload 配置一致。
+- 在虚拟化平台支持时，为 vCPU、QEMU emulator 和 vhost 线程预留或绑定 CPU，使其靠近节点网卡所在 NUMA 节点，并避免过度超分。
+- 只有在虚拟化平台和网卡支持相应模式时，才考虑 vhost-user、DPDK 或 SR-IOV，并与普通 virtio 路径进行对比测试。
+
+可以使用以下命令收集两类环境的关键设置：
+
+```bash
+ethtool -l <physical-interface>
+ethtool -g <physical-interface>
+ethtool -k <physical-interface>
+ethtool -k genev_sys_6081
+ip -details link show genev_sys_6081
+```
+
+虚拟机内还应执行 Guest 网卡检查命令。启用多队列或 offload 后，需要重新执行跨节点测试，对比 Guest VM、节点和节点网卡的吞吐量、延迟和 CPU 消耗。
+
 ### CPU 性能模式调整
 
 部分环境下 CPU 运行在节能模式，该模式下性能表现将会不稳定，延迟会出现明显增加，建议使用 CPU 的性能模式获得更稳定的性能表现：
