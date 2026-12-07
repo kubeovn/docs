@@ -86,16 +86,14 @@
 
 ### Overlay 和 Underlay 的适用范围
 
-CPU 性能模式、网卡硬件队列、`tuned`、中断绑定、FastPath 和 OVS 内核模块优化属于主机或 OVS 数据面的通用优化，Overlay 和 Underlay 均可评估使用。实际效果需要在目标网络模式和业务流量下分别测试。
+CPU 性能模式、网卡硬件队列、`tuned` 和中断绑定属于主机或 OVS 数据面的通用优化，Overlay 和 Underlay 均可评估使用。实际效果需要在目标网络模式和业务流量下分别测试。
 
 Overlay 和 Underlay 的路径差异会影响以下优化措施：
 
 | 优化措施 | Overlay | Underlay |
 | --- | --- | --- |
 | 关闭 OVN LB | 在不需要 OVN Service 转发时，可以使用 `kube-proxy` 替代，以减少 Pod-to-Pod 流量的开销。 | `kube-proxy` 无法使用 iptables 或 ipvs 控制容器网络流量。只有确认不需要 Service 功能时，才可以关闭 OVN LB。 |
-| 跳过 conntrack | 可针对不需要 Service 或 NetworkPolicy 处理的目标网段配置。 | 同样可以配置，但需要根据 Underlay 的实际流量路径确认目标网段不需要这些功能。 |
-| STT 隧道 | 可用于改善 Overlay 中 TCP 大包吞吐量，但需要自行编译 OVS 内核模块，且上游 OVS 3.6 已移除支持。 | 不适用，Underlay 不使用 Overlay 隧道。 |
-| MTU 和隧道 offload | 需要考虑 Geneve、Vxlan 或 STT 的封装开销，以及网卡对隧道的 offload 支持。 | 通常使用物理网络的 MTU，不涉及 Overlay 隧道封装。 |
+| MTU 和隧道 offload | 需要考虑 Geneve 或 Vxlan 的封装开销，以及网卡对隧道的 offload 支持。 | 通常使用物理网络的 MTU，不涉及 Overlay 隧道封装。 |
 
 Underlay 通过直接使用物理网络减少封装路径，适合对延迟和吞吐量敏感且能够接受 Underlay 功能限制的场景。它不支持 Overlay 下的 SNAT/EIP、分布式或集中式网关等部分 L3 功能，选择该模式前需要确认业务依赖。
 
@@ -211,17 +209,34 @@ ethtool -G eno1 tx 4096
 
 ### 使用 tuned 优化系统参数
 
-[tuned](https://tuned-project.org/){: target="_blank" } 可以使用一系列预置的 profile 文件保存了针对特定场景的一系列系统优化配置。
+`tuned` 是可选的软件包，`tuned-adm` 不是所有 OS 默认自带。它只有在安装 `tuned` 后才可用，profile 名称也可能随发行版和软件包版本变化。
 
-针对延迟优先场景：
+先检查当前系统是否已安装，以及目标 profile 是否可用：
+
+```bash
+command -v tuned-adm
+tuned-adm list
+tuned-adm active
+```
+
+如果命令不存在，请按发行版安装 `tuned`，例如：
+
+```bash
+# RHEL、CentOS、Fedora
+sudo dnf install -y tuned
+# CentOS 7 等使用 yum 的系统
+sudo yum install -y tuned
+
+# Debian、Ubuntu
+sudo apt install -y tuned
+
+sudo systemctl enable --now tuned
+```
+
+确认 `network-latency` 或 `network-throughput` 出现在 `tuned-adm list` 中后，再按业务目标选择一个 profile：
 
 ```bash
 tuned-adm profile network-latency
-```
-
-针对吞吐量优先场景：
-
-```bash
 tuned-adm profile network-throughput
 ```
 

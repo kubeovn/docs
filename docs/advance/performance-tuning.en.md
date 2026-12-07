@@ -91,16 +91,14 @@ so please carefully understand the prerequisites for optimization before attempt
 
 ### Applicability to Overlay and Underlay
 
-CPU performance mode, NIC hardware queues, `tuned`, interrupt binding, FastPath, and OVS kernel module optimization are host or OVS dataplane optimizations that can be evaluated in both Overlay and Underlay modes. Test the actual network mode and workload separately before and after applying them.
+CPU performance mode, NIC hardware queues, `tuned`, and interrupt binding are host or OVS dataplane optimizations that can be evaluated in both Overlay and Underlay modes. Test the actual network mode and workload separately before and after applying them.
 
 The differences between the Overlay and Underlay paths affect the following optimizations:
 
 | Optimization | Overlay | Underlay |
 | --- | --- | --- |
 | Disable OVN LB | When OVN Service forwarding is not required, `kube-proxy` can be used instead to reduce Pod-to-Pod overhead. | `kube-proxy` cannot use iptables or ipvs to control container network traffic. Disable OVN LB only after confirming that Service functionality is not needed. |
-| Skip conntrack | Configure target CIDRs that do not require Service or NetworkPolicy processing. | The same option is available, but verify from the actual Underlay traffic path that the target CIDRs do not require these functions. |
-| STT tunnel | Can improve large TCP packet throughput in Overlay, but requires compiling the OVS kernel module, and upstream OVS removed support in 3.6. | Not applicable because Underlay does not use Overlay tunnels. |
-| MTU and tunnel offload | Account for Geneve, Vxlan, or STT encapsulation overhead and NIC tunnel offload support. | Usually uses the physical network MTU and does not involve Overlay tunnel encapsulation. |
+| MTU and tunnel offload | Account for Geneve or VXLAN encapsulation overhead and NIC tunnel offload support. | Usually uses the physical network MTU and does not involve Overlay tunnel encapsulation. |
 
 Underlay reduces the encapsulation path by using the physical network directly. It is suitable for latency- and throughput-sensitive workloads that can accept the Underlay feature limitations. Some Overlay L3 features, including SNAT/EIP and distributed or centralized gateways, are unavailable for Underlay subnets, so verify the workload requirements before choosing this mode.
 
@@ -217,17 +215,34 @@ ethtool -G eno1 tx 4096
 
 ### Optimize with tuned
 
-[tuned](https://tuned-project.org/){: target="_blank" } can use a series of preconfigured profile files to perform system optimizations for a specific scenario.
+`tuned` is an optional package, and `tuned-adm` is not included by default on every OS. The command is available after the `tuned` package is installed, and profile names can vary by distribution and package version.
 
-For latency-first scenarios:
+Check whether the command and the required profiles are available:
+
+```bash
+command -v tuned-adm
+tuned-adm list
+tuned-adm active
+```
+
+If the command is missing, install `tuned` with the distribution's package manager, for example:
+
+```bash
+# RHEL, CentOS, Fedora
+sudo dnf install -y tuned
+# CentOS 7 and other systems using yum
+sudo yum install -y tuned
+
+# Debian, Ubuntu
+sudo apt install -y tuned
+
+sudo systemctl enable --now tuned
+```
+
+Apply `network-latency` or `network-throughput` only after confirming that the selected profile appears in `tuned-adm list`:
 
 ```bash
 tuned-adm profile network-latency
-```
-
-For throughput-first scenarios:
-
-```bash
 tuned-adm profile network-throughput
 ```
 
