@@ -537,7 +537,7 @@ args:
 
 ## Disable Geneve TX Checksum Offload
 
-Some NICs or kernel versions may also have checksum offload compatibility issues during Geneve tunnel encapsulation. Kube-OVN leaves Geneve TX checksum offload unchanged by default. To disable it, set the following in the installation script:
+Some NICs or kernel versions may also have checksum offload compatibility issues during Geneve tunnel encapsulation. By default, Kube-OVN keeps Geneve TX checksum offload enabled. To disable it, set the following in the installation script:
 
 ```bash
 SET_GENEVE_TX_OFF=true
@@ -562,7 +562,7 @@ features:
   SET_GENEVE_TX_OFF: true
 ```
 
-When enabled, the daemon disables TX checksum offload on `genev_sys_6081` during startup. If that interface does not exist on a node, the initialization step is skipped. This setting only changes the interface during startup: changing it from `true` to `false` does not re-enable offload that was already disabled, so restore the node interface separately before relying on the default offload state. `SET_GENEVE_TX_OFF` and `SET_VXLAN_TX_OFF` control the Geneve and VXLAN interfaces independently.
+When the value is `true`, the daemon disables TX checksum offload on `genev_sys_6081` during startup. When the value is `false`, the daemon re-enables it during startup, so offload that was disabled earlier, by an older version or by hand, comes back after the daemon restarts. To keep offload off, set the value to `true` instead of changing the interface manually. If the interface does not exist on a node, the step is skipped. If re-enabling fails, the daemon logs a warning and keeps running. `SET_GENEVE_TX_OFF` and `SET_VXLAN_TX_OFF` control the Geneve and VXLAN interfaces independently.
 
 ## KubeVirt Live Migration Optimization
 
