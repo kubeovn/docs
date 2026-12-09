@@ -33,7 +33,10 @@ Each Egress Gateway consists of multiple Pods with multiple network interfaces. 
 
 ![](../static/vpc-eg-1.png)
 
-Each Egress Gateway instance registers its address in the OVN routing table. When a Pod within the VPC needs to access the external network, OVN uses source address hashing to forward traffic to multiple Egress Gateway instance addresses, achieving load balancing. As the number of Egress Gateway instances increases, throughput can also scale horizontally.
+With the default `trafficPolicy: Cluster`, OVN uses the internal IP addresses of the available gateway Pods as equal-cost multipath (ECMP) next hops. The Kube-OVN patch version determines how OVN selects a next hop.
+
+- **v1.16.0 through v1.16.2** use the OVN default datapath hash (`dp_hash`). Connections from the same source IP can use different gateway Pods.
+- **v1.16.3 and later v1.16 releases** hash the IPv4 source IP address. While the next-hop set is stable, IPv4 traffic from one source IP uses the same gateway Pod, even when the destination IP or transport ports change. The patch does not add IPv6 source or destination fields to this selection.
 
 ![](../static/vpc-eg-2.png)
 
