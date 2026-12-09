@@ -33,7 +33,7 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 ![](../static/vpc-eg-1.png)
 
-默认使用 `trafficPolicy: Cluster` 时，OVN 将可用网关 Pod 的内部 IP 地址作为等价多路径（ECMP）下一跳。OVN 选择下一跳的方式取决于 Kube-OVN 补丁版本。
+默认使用 `trafficPolicy: Cluster` 时，OVN 将可用网关 Pod 的内部 IP 地址作为等价多路径（ECMP）下一跳。使用 Kube-OVN 标准镜像时，OVN 选择下一跳的方式取决于补丁版本。
 
 - **v1.16.0 至 v1.16.2** 使用 OVN 默认的数据路径哈希（`dp_hash`）。同一个源 IP 发起的不同连接可能使用不同的网关 Pod。
 - **v1.16.3 及后续 v1.16 版本** 使用 IPv4 源 IP 地址进行哈希。下一跳集合稳定时，即使目的 IP 或传输层端口发生变化，同一个源 IP 的 IPv4 流量仍会使用同一个网关 Pod。该补丁没有为这种选择增加 IPv6 源地址字段，因此 IPv6 流量不会获得基于 IPv6 地址的分摊。
