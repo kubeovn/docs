@@ -33,10 +33,7 @@ Each Egress Gateway consists of multiple Pods with multiple network interfaces. 
 
 ![](../static/vpc-eg-1.png)
 
-With the default `trafficPolicy: Cluster`, OVN uses the internal IP addresses of the available gateway Pods as equal-cost multipath (ECMP) next hops. For the standard Kube-OVN images, the patch version determines how OVN selects a next hop.
-
-- **v1.16.0 through v1.16.2** use the OVN default datapath hash (`dp_hash`). Connections from the same source IP can use different gateway Pods.
-- **v1.16.3 and later v1.16 releases** hash the IPv4 source IP address. While the next-hop set is stable, IPv4 traffic from one source IP uses the same gateway Pod, even when the destination IP or transport ports change. The patch does not add an IPv6 source field to this selection, so IPv6 traffic does not gain IPv6 address-based distribution.
+With the default `trafficPolicy: Cluster`, OVN uses the internal IP addresses of the available gateway Pods as equal-cost multipath (ECMP) next hops. Kube-OVN v1.16.22 hashes the IPv4 source IP address. While the next-hop set is stable, IPv4 traffic from one source IP uses the same gateway Pod, even when the destination IP or transport ports change. The patch does not add an IPv6 source field to this selection, so IPv6 traffic does not gain IPv6 address-based distribution.
 
 ![](../static/vpc-eg-2.png)
 
