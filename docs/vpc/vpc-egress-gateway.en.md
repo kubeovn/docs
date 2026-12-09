@@ -35,7 +35,7 @@ Each Egress Gateway runs as one or more Pods with two network interfaces. One in
 
 ![](../static/vpc-eg-1.png)
 
-Selected outbound traffic is spread across the healthy replicas. Adding replicas can increase throughput.
+With the default `trafficPolicy: Cluster`, OVN uses the internal IP addresses of the available gateway Pods as equal-cost multipath (ECMP) next hops. For multiple next hops, OVN hashes the source and destination IP addresses for both IPv4 and IPv6. While the next-hop set is stable, packets with the same source and destination IPs select the same gateway Pod, regardless of transport ports. Changing the destination IP can select a different Pod. All fragments of an IP packet use the same gateway Pod.
 
 ![](../static/vpc-eg-2.png)
 
