@@ -33,7 +33,7 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 ![](../static/vpc-eg-1.png)
 
-每个 Egress Gateway 实例会将自己的地址注册到 OVN 路由表内，当 VPC 内 Pod 需要访问外部网络时，OVN 会使用源地址哈希将流量转发到多个 Egress Gateway 实例地址，从而实现负载均衡，随着 Egress Gateway 实例数量的增加，吞吐量也可以实现横向扩展。
+默认使用 `trafficPolicy: Cluster` 时，OVN 将可用网关 Pod 的内部 IP 地址作为等价多路径（ECMP）下一跳。Kube-OVN v1.16.22 使用 IPv4 源 IP 地址进行哈希。下一跳集合稳定时，即使目的 IP 或传输层端口发生变化，同一个源 IP 的 IPv4 流量仍会使用同一个网关 Pod。该补丁没有为这种选择增加 IPv6 源地址字段，因此 IPv6 流量不会获得基于 IPv6 地址的分摊。
 
 ![](../static/vpc-eg-2.png)
 
