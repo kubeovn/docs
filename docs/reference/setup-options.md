@@ -520,9 +520,9 @@ args:
 - --set-vxlan-tx-off=true
 ```
 
-## Geneve 关闭 TX checksum offload
+## Geneve TX checksum offload
 
-部分网卡或内核版本在 Geneve 隧道封装时也可能存在 checksum offload 兼容问题。默认情况下，Kube-OVN 保持 Geneve TX checksum offload 不变；需要关闭时，在安装脚本中设置：
+部分网卡或内核版本在 Geneve 隧道封装时也可能存在 checksum offload 兼容问题。部分 Kube-OVN 版本的默认值为 `true`，会在 daemon 启动时关闭 `genev_sys_6081` 的 TX checksum offload。需要使用该兼容行为时，在安装脚本中设置：
 
 ```bash
 SET_GENEVE_TX_OFF=true
@@ -547,7 +547,9 @@ features:
   SET_GENEVE_TX_OFF: true
 ```
 
-启用后，daemon 启动时会对 `genev_sys_6081` 关闭 TX checksum offload；如果节点上不存在该网卡，则跳过这一步。该设置只在启动时修改网卡：从 `true` 改回 `false` 不会自动恢复已经关闭的 offload，需要先单独恢复节点网卡，才能依赖默认的 offload 状态。`SET_GENEVE_TX_OFF` 与 `SET_VXLAN_TX_OFF` 分别控制 Geneve 和 VXLAN 网卡，互不影响。
+设置为 `true` 时，daemon 启动会对 `genev_sys_6081` 关闭 TX checksum offload；如果节点上不存在该网卡，则跳过这一步。设置为 `false` 不会自动恢复已经关闭的 offload，需要在节点上执行 `ethtool -K genev_sys_6081 tx on`，并在 daemon 或节点重启后再次检查。`SET_GENEVE_TX_OFF` 与 `SET_VXLAN_TX_OFF` 分别控制 Geneve 和 VXLAN 网卡，互不影响。不同版本的默认值可能不同，请以实际参数和 `ethtool -k` 输出为准。
+
+如果硬件、内核和 OVS 组合支持 Geneve TX checksum offload，并且性能测试表明开启后更适合业务流量，可以将该值设置为 `false`，然后在节点上执行 `ethtool -K genev_sys_6081 tx on`。详细的检查和 Overlay 性能测试方法请参考[性能调优](../advance/performance-tuning.md)。
 
 ## KubeVirt 实时迁移优化
 
