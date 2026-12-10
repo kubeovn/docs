@@ -535,9 +535,9 @@ args:
 - --set-vxlan-tx-off=true
 ```
 
-## Disable Geneve TX Checksum Offload
+## Geneve TX Checksum Offload
 
-Some NICs or kernel versions may also have checksum offload compatibility issues during Geneve tunnel encapsulation. Kube-OVN leaves Geneve TX checksum offload unchanged by default. To disable it, set the following in the installation script:
+Some NICs or kernel versions may also have checksum offload compatibility issues during Geneve tunnel encapsulation. Some Kube-OVN versions default this value to `true`, which disables TX checksum offload on `genev_sys_6081` when the daemon starts. To use this compatibility behavior, set the value in the installation script:
 
 ```bash
 SET_GENEVE_TX_OFF=true
@@ -562,7 +562,9 @@ features:
   SET_GENEVE_TX_OFF: true
 ```
 
-When enabled, the daemon disables TX checksum offload on `genev_sys_6081` during startup. If that interface does not exist on a node, the initialization step is skipped. This setting only changes the interface during startup: changing it from `true` to `false` does not re-enable offload that was already disabled, so restore the node interface separately before relying on the default offload state. `SET_GENEVE_TX_OFF` and `SET_VXLAN_TX_OFF` control the Geneve and VXLAN interfaces independently.
+When set to `true`, the daemon disables TX checksum offload on `genev_sys_6081` during startup. If that interface does not exist on a node, the initialization step is skipped. Setting it to `false` does not re-enable offload that was already disabled. Run `ethtool -K genev_sys_6081 tx on` on the node and check it again after daemon or node restarts. `SET_GENEVE_TX_OFF` and `SET_VXLAN_TX_OFF` control the Geneve and VXLAN interfaces independently. Defaults may differ between versions, so rely on the actual argument and `ethtool -k` output.
+
+If the hardware, kernel, and OVS combination supports Geneve TX checksum offload and performance testing shows that it is better for the workload, set the value to `false` and run `ethtool -K genev_sys_6081 tx on` on the node. See [Performance Tuning](../advance/performance-tuning.en.md) for the detailed checks and Overlay performance tests.
 
 ## KubeVirt Live Migration Optimization
 
