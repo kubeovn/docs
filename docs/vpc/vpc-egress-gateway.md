@@ -35,7 +35,7 @@ VPC Egress Gateway 还支持通过 BGP 和 EVPN/VXLAN 与外部网络建立动�
 
 ![](../static/vpc-eg-1.png)
 
-选中的出网流量会分到多个正常副本上。副本变多时，吞吐量也可以提高。
+默认使用 `trafficPolicy: Cluster` 时，OVN 将可用网关 Pod 的内部 IP 地址作为等价多路径（ECMP）下一跳。使用 Kube-OVN 标准镜像且存在多个下一跳时，OVN 对 IPv4 或 IPv6 报文的源 IP 和目的 IP 进行哈希。下一跳集合稳定时，源 IP 和目的 IP 相同的报文会选择同一个网关 Pod，传输层端口不参与选择。目的 IP 变化时，可能选中其他网关 Pod。同一个 IP 报文的所有分片会经过同一个网关 Pod。
 
 ![](../static/vpc-eg-2.png)
 
