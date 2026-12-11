@@ -289,7 +289,7 @@ spec:
 
 ### BFD Health Monitoring and Failover
 
-VPC NAT gateways support BFD (Bidirectional Forwarding Detection) for fast fault detection and automatic failover. The VPC's `spec.bfd.enabled` must also be set to `true`.
+VPC NAT gateways support BFD (Bidirectional Forwarding Detection) for fast fault detection and automatic failover. The VPC's `spec.enableBfd` must also be set to `true`, with `spec.bfdPort` enabled.
 
 ```yaml
 spec:
@@ -309,6 +309,8 @@ spec:
 | `bfd.minRX` | int32 | 1000 | BFD minimum receive interval (ms) |
 | `bfd.minTX` | int32 | 1000 | BFD minimum transmit interval (ms) |
 | `bfd.multiplier` | int32 | 3 | BFD detection multiplier; detection time = minRX × multiplier |
+
+For conntrack synchronization between replicas and the `ActiveActive` and `ActiveBackup` HA modes, see [VPC NAT Gateway Stateful High Availability](./vpc-nat-gateway-ha.en.md).
 
 ### Internal Traffic Subnets
 
