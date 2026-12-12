@@ -284,7 +284,7 @@ spec:
 
 ### BFD 健康检测与故障切换
 
-VPC NAT 网关支持通过 BFD（Bidirectional Forwarding Detection）实现快速故障检测和自动切换。同时需要 VPC 的 `spec.bfd.enabled` 为 true。
+VPC NAT 网关支持通过 BFD（Bidirectional Forwarding Detection）实现快速故障检测和自动切换。同时需要 VPC 的 `spec.enableBfd` 为 `true`，并开启 `spec.bfdPort`。
 
 ```yaml
 spec:
@@ -304,6 +304,8 @@ spec:
 | `bfd.minRX` | int32 | 1000 | BFD 最小接收间隔（ms） |
 | `bfd.minTX` | int32 | 1000 | BFD 最小发送间隔（ms） |
 | `bfd.multiplier` | int32 | 3 | BFD 检测倍数，检测时间 = minRX × multiplier |
+
+副本之间的 conntrack 同步以及 `ActiveActive`、`ActiveBackup` 高可用模式见 [VPC NAT 网关有状态高可用](./vpc-nat-gateway-ha.md)。
 
 ### 内部流量子网
 
