@@ -119,6 +119,49 @@ spec:
         - ovn-default
 ```
 
+### 使用 conntrack 同步实现有状态 ActiveActive 转发
+
+在 L3 BGP VPC Egress Gateway 中，将 `spec.conntrackSync.enabled` 设置为 `true`，可以在多个 ActiveActive 副本之间同步转发状态。每个副本使用自己的内部和外部地址，OVN 继续选择出口下一跳，所有副本通过 BGP 通告策略中的非 SNAT 源前缀作为返回路由。如果需要上游网络同时使用多个返回下一跳，请在上游路由器上配置 BGP multipath 或 ECMP。
+
+```yaml
+apiVersion: kubeovn.io/v1
+kind: VpcEgressGateway
+metadata:
+  name: routed-egress
+  namespace: tenant-a
+spec:
+  replicas: 2
+  internalSubnet: tenant-a-gateway
+  externalSubnet: underlay
+  bgpConf: upstream-routers
+  policies:
+    - snat: false
+      subnets:
+        - tenant-a-workloads
+  conntrackSync:
+    enabled: true
+```
+
+启用此功能时，`replicas` 必须至少为 `2`，必须使用 Attachment 模式的 L3 BGP，不能设置 `evpnConf`、`selectors` 或 SNAT 策略，也不能使用 PrimaryCNI 外部网络模式。标准 Kube-OVN 镜像包含 `conntrackd` 及其启动脚本，自定义工作负载镜像也必须包含这两者。
+
+同步流量通过内部子网中的 multicast 组传输。内部网络必须允许网关 Pod 之间的 multicast 通信，包括跨节点通信，并允许配置的 UDP 端口。必要时还要在 CNI 和 underlay 上启用 multicast 转发或 snooping。该通道没有认证，请将内部网关网络限制为可信工作负载。默认 multicast 组根据网关 UID 生成，IPv4 使用 `239.0.0.0/8`，IPv6-only 子网使用 transient site-scoped multicast（`ff15::/16`）。默认 UDP 端口为 `3780`。
+
+设置 `multicastGroup` 后，地址族由该字段决定，并且必须与内部子网的地址族匹配。IPv4-only 或 dual-stack 内部子网可使用 IPv4 multicast 组，IPv6-only 内部子网应使用 scope 大于 link-local 的 transient IPv6 multicast 组。不同网关在同一内部网络上必须使用不同的 multicast 组和端口。
+
+每个策略源地址族都必须具备对应地址族的内部网关、外部网关和上游 BGP neighbour。FRR 会通告策略引用的 CIDR 以及引用子网的 CIDR。该功能同步 IPv4 和 IPv6 的 TCP、UDP 与 ICMP conntrack 条目。
+
+新副本启动后会向其他副本请求状态，并在收到 multicast 流量后继续请求。滚动更新期间，Deployment 会保留旧副本至少一段时间，使替换副本可以请求状态。同步采用 best-effort 机制，路由可能先于流表项收敛，因此不保证零丢包或完整的实时同步。如果故障持续到滚动更新完成，某些流可能没有存活副本中的状态。
+
+`ConntrackSyncReady` condition 表示 `conntrackd` 正在运行，并且每个副本最近都收到过来自其他副本的 multicast 流量。该 condition 不表示 conntrack 表已经完整同步，也不检查 BGP 是否已经收敛。multicast 中断会降低同步能力，但不会阻止网关继续转发新流量。
+
+可以使用以下命令检查配置、condition 和副本中的 conntrack 表：
+
+```bash
+kubectl get veg routed-egress
+kubectl describe veg routed-egress
+kubectl exec deploy/routed-egress -c conntrackd -- conntrack -L
+```
+
 ## 配置参数
 
 ### BgpConf
