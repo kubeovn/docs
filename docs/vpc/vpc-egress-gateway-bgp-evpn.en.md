@@ -119,6 +119,49 @@ spec:
         - ovn-default
 ```
 
+### Stateful ActiveActive forwarding with conntrack synchronization
+
+Set `spec.conntrackSync.enabled` to `true` to replicate forwarding state across ActiveActive replicas of an L3 BGP VPC Egress Gateway. Each replica uses its own internal and external addresses. OVN continues to select egress next hops, and every replica advertises the configured non-SNAT source prefixes as return routes through BGP. Configure BGP multipath or ECMP on the upstream router if it should use multiple return next hops.
+
+```yaml
+apiVersion: kubeovn.io/v1
+kind: VpcEgressGateway
+metadata:
+  name: routed-egress
+  namespace: tenant-a
+spec:
+  replicas: 2
+  internalSubnet: tenant-a-gateway
+  externalSubnet: underlay
+  bgpConf: upstream-routers
+  policies:
+    - snat: false
+      subnets:
+        - tenant-a-workloads
+  conntrackSync:
+    enabled: true
+```
+
+This feature requires at least two replicas and L3 BGP in Attachment mode. It does not support `evpnConf`, `selectors`, SNAT policies, or the PrimaryCNI external network mode. The standard Kube-OVN image includes `conntrackd` and its startup script. A custom workload image must include both as well.
+
+Synchronization traffic uses a multicast group on the internal subnet. The internal network must carry multicast between gateway Pods, including across nodes, and allow the configured UDP port. Enable multicast forwarding or snooping on the CNI and underlay where required. The channel is unauthenticated, so restrict the internal gateway network to trusted workloads. The default group is derived from the gateway UID. IPv4 uses the `239.0.0.0/8` range, while an IPv6-only subnet uses transient site-scoped multicast in `ff15::/16`. The default UDP port is `3780`.
+
+When `multicastGroup` is set, its address family selects the transport and must be available on the internal subnet. IPv4-only or dual-stack internal subnets can use an IPv4 multicast group. An IPv6-only internal subnet should use a transient IPv6 multicast group with a scope larger than link-local. Use a unique multicast group and port for each gateway on the same internal network.
+
+Each source address family in the policies requires a matching internal gateway, external gateway, and upstream BGP neighbour. FRR advertises the CIDRs from the policies and the CIDRs of referenced subnets. The feature synchronizes IPv4 and IPv6 TCP, UDP, and ICMP conntrack entries.
+
+After startup, a new replica requests state from its peers and continues requesting state after multicast traffic is received. During a rolling update, the Deployment keeps an old replica available for some time so that the replacement can request state. Synchronization is best-effort. Route convergence can happen before a flow entry reaches the replica, so zero packet loss and complete real-time synchronization are not guaranteed. If an outage lasts through a rolling update, a flow can remain without a surviving copy.
+
+The `ConntrackSyncReady` condition indicates that `conntrackd` is running and every replica has recently received multicast traffic from a peer. It does not attest to a complete conntrack table or check BGP convergence. A multicast outage degrades synchronization while the gateway continues forwarding new flows.
+
+Use the following commands to inspect the configuration, condition, and conntrack table on a replica:
+
+```bash
+kubectl get veg routed-egress
+kubectl describe veg routed-egress
+kubectl exec deploy/routed-egress -c conntrackd -- conntrack -L
+```
+
 ## Configuration Parameters
 
 ### BgpConf
